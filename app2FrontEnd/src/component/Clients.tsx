@@ -1,6 +1,6 @@
 // src/component/Clients.tsx
 import React, { useState, useEffect } from 'react';
-import { Edit2, Trash2, Users, Loader2, PlusCircle, X, Banknote, Calendar as CalendarIcon, Check, FileText, Upload, Eye, Info, Search, Download, MessageCircle, Paintbrush, Link, TrendingDown } from 'lucide-react';
+import { Edit2, Trash2, Users, Loader2, PlusCircle, X, Banknote, Calendar as CalendarIcon, Check, FileText, Upload, Eye, Info, Search, Download, MessageCircle, Paintbrush, Link, TrendingDown, UserX, AlertTriangle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { apiFetch, STORAGE_BASE } from '../lib/api';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -42,6 +42,7 @@ interface Payment {
     reference_no?: string;
     bank_name?: string;
     notes?: string;
+    recu_par?: string;
     status: string;
     refund_amount?: string | number;
     bank_commission: number;
@@ -73,13 +74,25 @@ interface Client {
     avec_contrat?: boolean;
     scan_contrat?: string;
     biens?: Bien[];
-    payments?: (Payment & { receipt_path?: string })[];
+    payments?: (Payment & { receipt_path?: string; recu_par?: string })[];
     scanned_docs?: ScannedDoc[];
     observation?: string;
     statut?: string;
+    sous_statut?: string;
+    numero_decision?: string;
+    type_client?: 'Nouveau' | 'Ancien';
+    date_adhesion?: string | null;
     statut_choix?: 'SANS_CHOIX' | 'CHOIX_FAIT' | 'CONTRAT_SIGNE';
 }
 
+
+/** Convert "dd/mm/yyyy" (Laravel HasFrenchDates) → "yyyy-mm-dd" for <input type="date"> */
+function frToIso(d: string): string {
+    if (!d) return '';
+    const parts = d.split('/');
+    if (parts.length === 3) return `${parts[2]}-${parts[1]}-${parts[0]}`;
+    return d.split('T')[0]; // fallback for ISO strings
+}
 
 const Clients = () => {
     const navigate = useNavigate();
@@ -101,6 +114,7 @@ const Clients = () => {
     const [paymentFile, setPaymentFile] = useState<File | null>(null);
     const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
     const [bankCommission, setBankCommission] = useState('');
+    const [paymentRecuPar, setPaymentRecuPar] = useState('');
     const [editingPaymentId, setEditingPaymentId] = useState<number | null>(null);
 
     // Cancel / Associate State
@@ -118,14 +132,19 @@ const Clients = () => {
     const [editFormData, setEditFormData] = useState<Partial<Client>>({});
     const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
     const [availableBiens, setAvailableBiens] = useState<Bien[]>([]);
+    const [legalCases, setLegalCases] = useState<{ id: number | string; fileNumber: string; plaintiff: string; defendant: string }[]>([]);
     const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
     const [editBienId, setEditBienId] = useState<string>('');
+    const [editBienSearchTerm, setEditBienSearchTerm] = useState('');
     const [contractFile, setContractFile] = useState<File | null>(null);
 
     // Client Cancellation State
     const [isClientCancelModalOpen, setIsClientCancelModalOpen] = useState(false);
     const [clientToCancel, setClientToCancel] = useState<Client | null>(null);
     const [clientRefundAmount, setClientRefundAmount] = useState('');
+    const [clientCancelPenaltyPct, setClientCancelPenaltyPct] = useState<number | null>(10);
+    const [clientCancelPenaltyAmount, setClientCancelPenaltyAmount] = useState('');
+    const [clientCancelOtherDeductions, setClientCancelOtherDeductions] = useState('0');
     const [clientCancelNotes, setClientCancelNotes] = useState('');
     const [isSubmittingClientCancel, setIsSubmittingClientCancel] = useState(false);
 
@@ -161,19 +180,25 @@ const Clients = () => {
     // Search & Filter State
     const [searchTerm, setSearchTerm] = usePersistedState('Clients.searchTerm', '');
     useUrlSearch(setSearchTerm);
+    const [filterStatut, setFilterStatut] = usePersistedState<'all' | 'actif' | 'inactif' | 'juridique' | 'annule'>('Clients.filterStatut', 'all');
     const [filterFinition, setFilterFinition] = usePersistedState<'all' | 'avec' | 'sans'>('Clients.filterFinition', 'all');
     const [filterContrat, setFilterContrat] = usePersistedState<'all' | 'avec' | 'sans'>('Clients.filterContrat', 'all');
     const [filterType, setFilterType] = usePersistedState<string>('Clients.filterType', 'all');
     const [filterTerrain, setFilterTerrain] = useProjectFilter<string>('Clients.filterTerrain', 'all', p => String(p.id));
     const [filterHasBien, setFilterHasBien] = usePersistedState<'all' | 'with' | 'without'>('Clients.filterHasBien', 'all');
     const [filterStatutChoix, setFilterStatutChoix] = usePersistedState<string>('Clients.filterStatutChoix', 'all');
+    const [filterCheque, setFilterCheque] = usePersistedState<string>('Clients.filterCheque', '');
+    const [filterAnneeAdhesion, setFilterAnneeAdhesion] = usePersistedState<string>('Clients.filterAnneeAdhesion', 'all');
+    const [paymentThreshold, setPaymentThreshold] = usePersistedState<number>('Clients.paymentThreshold', 75);
 
     const fetchData = async () => {
         try {
-            const [clientsData, biensData] = await Promise.all([
+            const [clientsData, biensData, casesData] = await Promise.all([
                 apiFetch<Client[]>('/clients'),
-                apiFetch<Bien[]>('/biens')
+                apiFetch<Bien[]>('/biens'),
+                apiFetch('/contentieux').catch(() => []),
             ]);
+            setLegalCases(Array.isArray(casesData) ? casesData : []);
 
             const sortedBiens = biensData.sort((a, b) => {
                 const immA = a.immeuble || '';
@@ -218,9 +243,47 @@ const Clients = () => {
 
     const handleOpenCancelClient = (client: Client) => {
         setClientToCancel(client);
-        setClientRefundAmount('');
+        const totalPaid = clientPaid(client as any);
+        const penalty = Math.round(totalPaid * 0.10);
+        const refund = Math.max(0, totalPaid - penalty);
+        setClientCancelPenaltyPct(10);
+        setClientCancelPenaltyAmount(formatNumber(String(penalty)));
+        setClientCancelOtherDeductions('0');
+        setClientRefundAmount(formatNumber(String(refund)));
         setClientCancelNotes('');
         setIsClientCancelModalOpen(true);
+    };
+
+    const handleApplyPenaltyPct = (pct: number) => {
+        if (!clientToCancel) return;
+        const totalPaid = clientPaid(clientToCancel as any);
+        const penalty = Math.round(totalPaid * (pct / 100));
+        const other = parseNumber(clientCancelOtherDeductions);
+        const refund = Math.max(0, totalPaid - penalty - other);
+        setClientCancelPenaltyPct(pct);
+        setClientCancelPenaltyAmount(formatNumber(String(penalty)));
+        setClientRefundAmount(formatNumber(String(refund)));
+    };
+
+    const handleCancelPenaltyAmountChange = (val: string) => {
+        setClientCancelPenaltyPct(null);
+        setClientCancelPenaltyAmount(formatNumber(val));
+        if (!clientToCancel) return;
+        const totalPaid = clientPaid(clientToCancel as any);
+        const penalty = parseNumber(val);
+        const other = parseNumber(clientCancelOtherDeductions);
+        const refund = Math.max(0, totalPaid - penalty - other);
+        setClientRefundAmount(formatNumber(String(refund)));
+    };
+
+    const handleCancelOtherDeductionsChange = (val: string) => {
+        setClientCancelOtherDeductions(formatNumber(val));
+        if (!clientToCancel) return;
+        const totalPaid = clientPaid(clientToCancel as any);
+        const penalty = parseNumber(clientCancelPenaltyAmount);
+        const other = parseNumber(val);
+        const refund = Math.max(0, totalPaid - penalty - other);
+        setClientRefundAmount(formatNumber(String(refund)));
     };
 
     const handleOpenClientAssoc = (client: Client) => {
@@ -262,10 +325,19 @@ const Clients = () => {
 
         setIsSubmittingClientCancel(true);
         try {
+            const totalPaid = clientPaid(clientToCancel as any);
+            const refund = parseNumber(clientRefundAmount);
+            const penalty = parseNumber(clientCancelPenaltyAmount);
+            const other = parseNumber(clientCancelOtherDeductions);
+            const reste = Math.max(0, totalPaid - refund);
+
             await apiFetch(`/clients/${clientToCancel.id}/cancel`, {
                 method: 'POST',
                 body: JSON.stringify({
-                    refund_amount: parseNumber(clientRefundAmount),
+                    refund_amount: refund,
+                    penalty_amount: penalty,
+                    other_deductions: other,
+                    reste: reste,
                     notes: clientCancelNotes
                 })
             });
@@ -307,9 +379,14 @@ const Clients = () => {
             statut_choix: client.statut_choix || 'SANS_CHOIX',
             observation: client.observation || '',
             statut: client.statut || 'Actif',
+            sous_statut: client.sous_statut,
+            numero_decision: client.numero_decision,
+            type_client: client.type_client,
+            date_adhesion: client.date_adhesion ? frToIso(client.date_adhesion) : '',
             date_reservation: client.date_reservation ? client.date_reservation.split(' ')[0] : ''
         });
         setEditBienId(client.biens && client.biens.length > 0 ? String(client.biens[0].id) : '');
+        setEditBienSearchTerm('');
         setContractFile(null);
         setFieldErrors({});
         setIsEditModalOpen(true);
@@ -420,6 +497,7 @@ const Clients = () => {
             setPaymentDate(payment.payment_date.split('T')[0].split(' ')[0]);
             setPaymentAmount(formatNumber(payment.amount.toString()));
             setBankCommission(formatNumber((payment as any).bank_commission?.toString() || '0'));
+            setPaymentRecuPar((payment as any).recu_par || '');
         } else {
             setEditingPaymentId(null);
             setPaymentAmount('');
@@ -429,6 +507,7 @@ const Clients = () => {
             setPaymentBank('');
             setPaymentNotes('');
             setBankCommission('');
+            setPaymentRecuPar('');
             setPaymentDate(new Date().toLocaleDateString('fr-MA'));
         }
         setPaymentFile(null);
@@ -613,6 +692,7 @@ const Clients = () => {
             formData.append('bank_name', paymentBank);
             formData.append('bank_commission', parseNumber(bankCommission).toString());
             formData.append('notes', paymentNotes);
+            if (paymentRecuPar.trim()) formData.append('recu_par', paymentRecuPar.trim());
             if (paymentFile) {
                 formData.append('receipt', paymentFile);
             }
@@ -660,15 +740,21 @@ const Clients = () => {
             c.id.toString().includes(search) ||
             c.nom.toLowerCase().includes(search) ||
             c.prenom.toLowerCase().includes(search) ||
-            c.tel.includes(search) ||
+            c.tel?.includes(search) ||
             c.email?.toLowerCase().includes(search) ||
             c.adresse?.toLowerCase().includes(search) ||
-            c.cin.toLowerCase().includes(search) ||
+            c.cin?.toLowerCase().includes(search) ||
             (c.biens?.some(b => b.id.toString().includes(search))) ||
             (c.biens?.some(b => b.type_bien.toLowerCase().includes(search)))
         );
 
         if (!matchesSearch) return false;
+
+        // Statut Client
+        if (filterStatut === 'actif' && c.statut !== 'Actif') return false;
+        if (filterStatut === 'inactif' && c.statut !== 'Inactif') return false;
+        if (filterStatut === 'juridique' && c.statut !== 'Juridique') return false;
+        if (filterStatut === 'annule' && c.statut !== 'Annulé') return false;
 
         // 2. Finition
         if (filterFinition === 'avec' && !c.avec_finition) return false;
@@ -678,6 +764,18 @@ const Clients = () => {
 
         // Choice Status
         if (filterStatutChoix !== 'all' && c.statut_choix !== filterStatutChoix) return false;
+
+        // Chèque number search
+        if (filterCheque.trim()) {
+            const q = filterCheque.trim().toLowerCase();
+            const hasMatch = c.payments?.some(p => p.reference_no?.toLowerCase().includes(q));
+            if (!hasMatch) return false;
+        }
+
+        // Année d'adhésion filter
+        if (filterAnneeAdhesion !== 'all') {
+            if (!c.date_adhesion || !c.date_adhesion.startsWith(filterAnneeAdhesion)) return false;
+        }
 
         // 3. Type
         if (filterType !== 'all' && !c.biens?.some(b => b.type_bien === filterType)) return false;
@@ -700,11 +798,15 @@ const Clients = () => {
 
     const resetFilters = () => {
         setSearchTerm('');
+        setFilterStatut('all');
         setFilterFinition('all');
+        setFilterContrat('all');
         setFilterType('all');
         setFilterTerrain('all');
         setFilterHasBien('all');
         setFilterStatutChoix('all');
+        setFilterCheque('');
+        setFilterAnneeAdhesion('all');
     };
 
     const handleExport = () => {
@@ -841,8 +943,54 @@ const Clients = () => {
                     </div>
                 )}
 
+                {/* Status Tabs */}
+                <div className="pt-6 border-t border-slate-100">
+                    <div className="inline-flex items-center gap-1 bg-slate-100 rounded-lg p-1">
+                        {([
+                            { key: 'all', label: 'Tous' },
+                            { key: 'actif', label: 'Actifs', color: 'emerald' },
+                            { key: 'inactif', label: 'Inactifs', color: 'slate' },
+                            { key: 'juridique', label: 'Juridique', color: 'amber' },
+                            { key: 'annule', label: 'Annulés', color: 'rose' },
+                        ] as { key: typeof filterStatut; label: string; color?: string }[]).map(tab => {
+                            const count = tab.key === 'all' ? clients.length
+                                : tab.key === 'actif' ? clients.filter(c => c.statut === 'Actif').length
+                                : tab.key === 'inactif' ? clients.filter(c => c.statut === 'Inactif').length
+                                : tab.key === 'juridique' ? clients.filter(c => c.statut === 'Juridique').length
+                                : clients.filter(c => c.statut === 'Annulé').length;
+                            return (
+                                <button
+                                    key={tab.key}
+                                    onClick={() => setFilterStatut(tab.key)}
+                                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+                                        filterStatut === tab.key
+                                            ? tab.color === 'emerald' ? 'bg-white text-emerald-700 shadow-sm'
+                                            : tab.color === 'rose' ? 'bg-white text-rose-700 shadow-sm'
+                                            : tab.color === 'amber' ? 'bg-white text-amber-700 shadow-sm'
+                                            : 'bg-white text-slate-700 shadow-sm'
+                                            : 'text-slate-500 hover:text-slate-700'
+                                    }`}
+                                >
+                                    {tab.label}
+                                    {tab.key === 'juridique' && count > 0 ? (
+                                        <span
+                                            className="ml-1 text-[10px] bg-amber-100 text-amber-700 px-1 py-0.5 rounded cursor-pointer hover:bg-amber-200 transition"
+                                            onClick={e => { e.stopPropagation(); navigate('/contentieux'); }}
+                                            title="Voir dans Affaires Juridiques"
+                                        >
+                                            {count} ↗
+                                        </span>
+                                    ) : (
+                                        <span className="ml-1 text-[10px] opacity-60">{count}</span>
+                                    )}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+
                 {/* Filter Controls */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-6 border-t border-slate-100">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
                     <div className="relative lg:col-span-2">
                         <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
                         <input
@@ -905,6 +1053,30 @@ const Clients = () => {
                         <option value="CONTRAT_SIGNE">Contrat Signé</option>
                     </select>
 
+                    <div className="relative">
+                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                            type="text"
+                            value={filterCheque}
+                            onChange={e => setFilterCheque(e.target.value)}
+                            placeholder="N° Chèque..."
+                            className={`pl-8 pr-3 py-2 bg-white border rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 w-36 ${filterCheque ? 'border-blue-300 bg-blue-50/40' : 'border-slate-200'}`}
+                        />
+                    </div>
+
+                    <select
+                        value={filterAnneeAdhesion}
+                        onChange={e => setFilterAnneeAdhesion(e.target.value)}
+                        className={`cursor-pointer appearance-none pl-3 pr-3 py-2 bg-white border rounded-lg text-sm outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 ${filterAnneeAdhesion !== 'all' ? 'border-blue-300 text-blue-700 bg-blue-50/40 font-semibold' : 'border-slate-200 text-slate-900'}`}
+                    >
+                        <option value="all">Adhésion: Toutes</option>
+                        {Array.from(new Set(
+                            clients.filter(c => c.date_adhesion).map(c => c.date_adhesion!.substring(0, 4))
+                        )).sort().reverse().map(yr => (
+                            <option key={yr} value={yr}>{yr}</option>
+                        ))}
+                    </select>
+
                     <select
                         value={filterTerrain}
                         onChange={(e) => setFilterTerrain(e.target.value)}
@@ -920,6 +1092,19 @@ const Clients = () => {
                             );
                         })}
                     </select>
+
+                    <div className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 rounded-lg">
+                        <span className="text-xs font-medium text-slate-500 whitespace-nowrap">⚠ Seuil paiement</span>
+                        <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={paymentThreshold}
+                            onChange={e => setPaymentThreshold(Number(e.target.value))}
+                            className="w-14 text-center text-sm font-semibold text-amber-700 border-0 outline-none bg-transparent"
+                        />
+                        <span className="text-xs text-slate-400">%</span>
+                    </div>
 
                     <button
                         onClick={resetFilters}
@@ -964,19 +1149,41 @@ const Clients = () => {
                             <tbody className="divide-y divide-slate-100">
                                 {filteredClients.length > 0 ? (
                                     filteredClients.map((c) => (
-                                        <tr key={c.id} className="hover:bg-slate-50 transition-colors">
+                                        <tr key={c.id} className={`hover:bg-slate-50 transition-colors ${c.statut === 'Juridique' ? 'bg-amber-50/40' : c.statut === 'Annulé' ? 'bg-rose-50/30' : c.statut === 'Inactif' ? 'bg-slate-50/60' : ''}`}>
                                             <td className="px-4 py-3">
-                                                <div className="flex items-center gap-2">
+                                                <div className="flex items-center gap-2 flex-wrap">
                                                     <div className="font-semibold text-slate-800"><MarkdownText text={`${c.nom} ${c.prenom}`} /></div>
                                                     {c.statut === 'Annulé' && (
                                                         <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-medium bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20">Annulé</span>
                                                     )}
+                                                    {c.statut === 'Inactif' && (
+                                                        <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-medium bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-500/20">
+                                                            Inactif{c.sous_statut ? ` · ${c.sous_statut}` : ''}
+                                                        </span>
+                                                    )}
+                                                    {c.statut === 'Juridique' && (
+                                                        <button
+                                                            onClick={e => { e.stopPropagation(); navigate(c.numero_decision ? `/contentieux?search=${encodeURIComponent(c.numero_decision)}` : '/contentieux'); }}
+                                                            className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-medium bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/20 hover:bg-amber-100 transition cursor-pointer"
+                                                        >
+                                                            ⚖️ Juridique{c.numero_decision ? ` #${c.numero_decision}` : ''}
+                                                        </button>
+                                                    )}
                                                 </div>
-                                                <div className="text-xs text-slate-400">Réf: #{c.id} • {c.date_reservation || 'Pas de date'}</div>
+                                                <div className="text-xs text-slate-400">
+                                                    Réf: #{c.id} • {c.date_reservation || 'Pas de date'}
+                                                    {c.date_adhesion && <span className="ml-1 text-slate-300">• Adhésion: {new Date(frToIso(c.date_adhesion)).toLocaleDateString('fr-MA', { year: 'numeric', month: 'short' })}</span>}
+                                                </div>
+                                                {(!c.tel || !c.cin) && (
+                                                    <div className="flex items-center gap-1 mt-0.5">
+                                                        {!c.tel && <span className="text-[10px] font-semibold text-red-400">⚠ Tél</span>}
+                                                        {!c.cin && <span className="text-[10px] font-semibold text-red-400">⚠ CIN</span>}
+                                                    </div>
+                                                )}
                                             </td>
                                             <td className="px-4 py-3 whitespace-nowrap">
-                                                <div className="text-xs text-slate-600 font-medium">{c.tel}</div>
-                                                <div className="text-xs text-slate-400 font-medium"><MarkdownText text={c.cin} /></div>
+                                                <div className={`text-xs font-medium ${c.tel ? 'text-slate-600' : 'text-red-400 italic'}`}>{c.tel || 'Tél. manquant'}</div>
+                                                <div className="text-xs text-slate-400 font-medium"><MarkdownText text={c.cin || '—'} /></div>
                                             </td>
                                             <td className="px-4 py-3 font-semibold text-slate-700">
                                                 {c.biens && c.biens.length > 0
@@ -984,32 +1191,38 @@ const Clients = () => {
                                                     : '—'}
                                             </td>
                                             <td className="px-4 py-3">
-                                                <div className="flex flex-col">
-                                                    <span className="font-semibold text-emerald-600">
-                                                        {(() => {
-                                                            const total = clientPaid(c as any);
-                                                            return formatNumber(total) + ' DH';
-                                                        })()}
-                                                    </span>
-                                                    <span className="text-xs text-slate-400 flex items-center gap-1">
-                                                        {c.payments?.length || 0} versement(s)
-                                                        {c.payments?.find(p => p.receipt_path) && (
-                                                            <a
-                                                                href="#"
-                                                                onClick={(e) => {
-                                                                    e.preventDefault();
-                                                                    e.stopPropagation();
-                                                                    const receipt = c.payments?.find(p => p.receipt_path)?.receipt_path;
-                                                                    if (receipt) openExternal(encodeURI(`${STORAGE_BASE}/${receipt}`));
-                                                                }}
-                                                                className="p-0.5 hover:bg-blue-50 rounded text-blue-500 transition-colors"
-                                                                title="Voir le dernier reçu"
-                                                            >
-                                                                <FileText size={12} />
-                                                            </a>
-                                                        )}
-                                                    </span>
-                                                </div>
+                                                {(() => {
+                                                    const paid = clientPaid(c as any);
+                                                    const prix = clientPrice(c as any);
+                                                    const pct = prix > 0 ? Math.min(100, Math.round((paid / prix) * 100)) : null;
+                                                    const isActive = c.statut === 'Actif';
+                                                    const belowThreshold = isActive && pct !== null && pct < paymentThreshold;
+                                                    return (
+                                                        <div className="flex flex-col gap-1">
+                                                            <span className="font-semibold text-emerald-600">{formatNumber(paid)} DH</span>
+                                                            <span className="text-xs text-slate-400 flex items-center gap-1">
+                                                                {c.payments?.length || 0} versement(s)
+                                                                {c.payments?.find(p => p.receipt_path) && (
+                                                                    <a href="#" onClick={e => { e.preventDefault(); e.stopPropagation(); const r = c.payments?.find(p => p.receipt_path)?.receipt_path; if (r) openExternal(encodeURI(`${STORAGE_BASE}/${r}`)); }} className="p-0.5 hover:bg-blue-50 rounded text-blue-500 transition-colors" title="Voir le dernier reçu"><FileText size={12} /></a>
+                                                                )}
+                                                            </span>
+                                                            {pct !== null && prix > 0 && (
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                                                        <div
+                                                                            className={`h-full rounded-full transition-all ${pct >= paymentThreshold ? 'bg-emerald-400' : pct >= 50 ? 'bg-amber-400' : 'bg-red-400'}`}
+                                                                            style={{ width: `${pct}%` }}
+                                                                        />
+                                                                    </div>
+                                                                    <span className={`text-[10px] font-bold ${belowThreshold ? (pct < 50 ? 'text-red-500' : 'text-amber-500') : 'text-emerald-600'}`}>
+                                                                        {pct}%
+                                                                        {belowThreshold && ' ⚠'}
+                                                                    </span>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })()}
                                             </td>
                                             <td className="px-4 py-3 font-semibold text-rose-500">
                                                 {(() => {
@@ -1102,14 +1315,18 @@ const Clients = () => {
                                                             <FileSignature size={16} />
                                                         </button>
                                                     )}
-                                                    {c.statut !== 'Annulé' && (
+                                                    {c.statut !== 'Annulé' ? (
                                                         <button
                                                             onClick={() => handleOpenCancelClient(c)}
-                                                            className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 transition-colors hover:text-slate-900 hover:bg-slate-100"
-                                                            title="Annuler le contrat"
+                                                            className="inline-flex items-center justify-center w-8 h-8 rounded-md text-rose-500 hover:text-white hover:bg-rose-600 transition-colors border border-rose-200/80 hover:border-rose-600"
+                                                            title="Annuler le contrat (Remboursement & Pénalité)"
                                                         >
-                                                            <X size={16} />
+                                                            <UserX size={15} />
                                                         </button>
+                                                    ) : (
+                                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200" title="Contrat déjà annulé">
+                                                            Annulé
+                                                        </span>
                                                     )}
                                                 </div>
                                             </td>
@@ -1270,6 +1487,17 @@ const Clients = () => {
                                 </div>
 
                                 <div>
+                                    <label className="block text-xs font-medium mb-2 text-slate-600">Reçu par <span className="text-[8px] opacity-50">(Nom de la personne qui a encaissé)</span></label>
+                                    <input
+                                        type="text"
+                                        value={paymentRecuPar}
+                                        onChange={(e) => setPaymentRecuPar(e.target.value)}
+                                        placeholder="Ex: Mustapha Arach (Trésorier)"
+                                        className="w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                    />
+                                </div>
+
+                                <div>
                                     <label className="block text-xs font-medium mb-2 text-slate-600">Preuve de paiement (Image/PDF)</label>
                                     <div className="relative">
                                         <input
@@ -1396,7 +1624,7 @@ const Clients = () => {
                                     <div>
                                         <label className="block text-xs font-medium mb-1 text-slate-600">Téléphone</label>
                                         <input
-                                            type="text" required
+                                            type="text"
                                             value={editFormData.tel || ''}
                                             onChange={e => setEditFormData({ ...editFormData, tel: e.target.value })}
                                             className={`w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500 ${fieldErrors.tel ? '!border-red-500' : 'border-slate-200'} `}
@@ -1406,7 +1634,7 @@ const Clients = () => {
                                     <div>
                                         <label className="block text-xs font-medium mb-1 text-slate-600">CIN</label>
                                         <input
-                                            type="text" required
+                                            type="text"
                                             value={editFormData.cin || ''}
                                             onChange={e => setEditFormData({ ...editFormData, cin: e.target.value })}
                                             className={`w-full ${fieldErrors.cin ? '!border-red-500' : 'border-slate-200'} pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500`}
@@ -1451,17 +1679,97 @@ const Clients = () => {
                                     {fieldErrors.adresse && <p className="text-xs text-red-500 mt-1 font-medium">{fieldErrors.adresse[0]}</p>}
                                 </div>
 
-                                <div>
-                                    <label className="block text-xs font-medium mb-1 text-slate-600">Statut du Client</label>
-                                    <select
-                                        value={editFormData.statut || 'Actif'}
-                                        onChange={e => setEditFormData({ ...editFormData, statut: e.target.value })}
-                                        className={`w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500 ${editFormData.statut === 'Annulé' ? 'text-rose-600 bg-rose-50' : 'text-slate-700'}`}
-                                    >
-                                        <option value="Actif">Actif</option>
-                                        <option value="Annulé">Annulé</option>
-                                    </select>
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-xs font-medium mb-1 text-slate-600">Statut du Client</label>
+                                        <select
+                                            value={editFormData.statut || 'Actif'}
+                                            onChange={e => setEditFormData({ ...editFormData, statut: e.target.value, sous_statut: undefined })}
+                                            className={`w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 ${editFormData.statut === 'Annulé' ? 'text-rose-600 bg-rose-50' : editFormData.statut === 'Juridique' ? 'text-amber-700 bg-amber-50' : editFormData.statut === 'Inactif' ? 'text-slate-600 bg-slate-50' : 'text-slate-700'}`}
+                                        >
+                                            <option value="Actif">Actif</option>
+                                            <option value="Inactif">Inactif</option>
+                                            <option value="Juridique">Juridique</option>
+                                            <option value="Annulé">Annulé</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-medium mb-1 text-slate-600">Date d'adhésion</label>
+                                        <input
+                                            type="date"
+                                            value={editFormData.date_adhesion || ''}
+                                            onChange={e => setEditFormData({ ...editFormData, date_adhesion: e.target.value || '' })}
+                                            className="w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                        />
+                                    </div>
                                 </div>
+
+                                {editFormData.statut === 'Inactif' && (
+                                    <div>
+                                        <label className="block text-xs font-medium mb-1 text-slate-600">Raison d'inactivité</label>
+                                        <select
+                                            value={editFormData.sous_statut || ''}
+                                            onChange={e => setEditFormData({ ...editFormData, sous_statut: e.target.value || undefined })}
+                                            className="w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                        >
+                                            <option value="">— Non précisée —</option>
+                                            <option value="Signé Demande">Signé Demande</option>
+                                            <option value="Annulé Volontaire">Annulé Volontaire</option>
+                                            <option value="Autre">Autre</option>
+                                        </select>
+                                    </div>
+                                )}
+
+                                {editFormData.statut === 'Juridique' && (
+                                    <div>
+                                        <label className="block text-xs font-medium mb-1 text-slate-600">Dossier Juridique (N° Décision)</label>
+                                        {legalCases.length > 0 ? (
+                                            <select
+                                                value={editFormData.numero_decision || ''}
+                                                onChange={e => setEditFormData({ ...editFormData, numero_decision: e.target.value || undefined })}
+                                                className="w-full pl-3 pr-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 outline-none transition focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20"
+                                            >
+                                                <option value="">— Sélectionner un dossier —</option>
+                                                {legalCases.map(c => (
+                                                    <option key={c.id} value={c.fileNumber}>
+                                                        {c.fileNumber} · {c.plaintiff} vs {c.defendant}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        ) : (
+                                            <input
+                                                type="text"
+                                                value={editFormData.numero_decision || ''}
+                                                onChange={e => setEditFormData({ ...editFormData, numero_decision: e.target.value || undefined })}
+                                                placeholder="Ex: 2024/1234"
+                                                className="w-full pl-3 pr-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 placeholder:text-amber-400 outline-none transition focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20"
+                                            />
+                                        )}
+                                    </div>
+                                )}
+
+                                {editFormData.statut === 'Annulé' && (
+                                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl space-y-2 text-xs">
+                                        <p className="font-semibold text-rose-800">
+                                            Formulaire de Résiliation & Remboursement :
+                                        </p>
+                                        <p className="text-rose-600 leading-tight">
+                                            Pour définir la pénalité (ex. 10%), le montant à rembourser et libérer les biens associés, utilisez le formulaire complet :
+                                        </p>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setIsEditModalOpen(false);
+                                                const currentClient = clients.find(c => c.id === editFormData.id);
+                                                if (currentClient) handleOpenCancelClient(currentClient);
+                                            }}
+                                            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-semibold flex items-center gap-1.5 transition shadow-xs"
+                                        >
+                                            <UserX size={14} />
+                                            <span>Ouvrir la modale d'annulation & remboursement</span>
+                                        </button>
+                                    </div>
+                                )}
 
 
                                 <div>
@@ -1475,43 +1783,123 @@ const Clients = () => {
                                     {fieldErrors.observation && <p className="text-xs text-red-500 mt-1 font-medium">{fieldErrors.observation[0]}</p>}
                                 </div>
 
-                                {editFormData.statut === 'Actif' && (
+                                {(editFormData.statut === 'Actif' || editFormData.statut === 'Inactif' || editFormData.statut === 'Juridique') && (
                                     <div>
                                         <label className="block text-xs font-medium mb-1 text-slate-600">Bien Assigné</label>
-
-                                        <select
-                                            className="w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500"
-                                            value={editBienId}
-                                            onChange={(e) => setEditBienId(e.target.value)}
-                                        >
-                                            <option value="">— Aucun bien —</option>
-                                            {/* Current Bien */}
-                                            {editBienId && !availableBiens.find(b => b.id === Number(editBienId)) && (
-                                                (() => {
-                                                    const currentClient = clients.find(c => c.id === editFormData.id);
-                                                    const b = currentClient?.biens?.find(x => x.id === Number(editBienId));
-                                                    return b ? (
-                                                        <option key={b.id} value={b.id}>
-                                                            {b.type_bien} {b.nom ? `(${b.nom})` : ''} {b.num_appartement ? `Bloc #${stripMarkdown(b.num_appartement)}` : ''} (Actuel)
-                                                        </option>
-                                                    ) : null;
-                                                })()
-                                            )}
-                                            {availableBiens.map((b) => (
-                                                <option
-                                                    key={b.id}
-                                                    value={b.id}
-                                                    disabled={b.statut !== 'Libre' && b.id !== Number(editBienId)}
-                                                >
-                                                    {b.type_bien} {b.nom ? `(${b.nom})` : ''} {b.num_appartement ? `(Bloc ${b.num_appartement})` : ''} · {b.statut === 'Libre' ? '🟢 Libre' : '🟠 Réservé'}
-                                                </option>
-                                            ))}
-                                        </select>
+                                        {(() => {
+                                            const currentClient = clients.find(c => c.id === editFormData.id);
+                                            const currentBienIds = new Set((currentClient?.biens || []).map(b => b.id));
+                                            const chosenBien = editBienId
+                                                ? (availableBiens.find(b => b.id === Number(editBienId)) || currentClient?.biens?.find(b => b.id === Number(editBienId)))
+                                                : null;
+                                            // Show all non-Vendu biens so "taken" ones are visible
+                                            const q = editBienSearchTerm.toLowerCase().trim();
+                                            const filtered = availableBiens
+                                                .filter(b => b.statut !== 'Vendu')
+                                                .filter(b =>
+                                                    !q ||
+                                                    b.type_bien?.toLowerCase().includes(q) ||
+                                                    b.nom?.toLowerCase().includes(q) ||
+                                                    b.num_appartement?.toLowerCase().includes(q) ||
+                                                    b.immeuble?.toLowerCase().includes(q) ||
+                                                    (b as any).terrain?.nom_projet?.toLowerCase().includes(q)
+                                                );
+                                            if (chosenBien) {
+                                                return (
+                                                    <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between gap-3">
+                                                        <div className="flex items-center gap-3">
+                                                            <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold shrink-0">
+                                                                <Check size={16} />
+                                                            </div>
+                                                            <div>
+                                                                <p className="text-sm font-semibold text-emerald-950">
+                                                                    {chosenBien.type_bien === 'Appartement' ? 'Bloc' : chosenBien.type_bien}
+                                                                    {chosenBien.nom ? ` (${chosenBien.nom})` : ''}
+                                                                    {(chosenBien as any).immeuble ? ` · Imm. ${(chosenBien as any).immeuble}` : ''}
+                                                                    {chosenBien.num_appartement ? ` · Appt ${chosenBien.num_appartement}` : ''}
+                                                                </p>
+                                                                <p className="text-xs text-emerald-700/80 font-medium">
+                                                                    {(chosenBien as any).etage === 0 ? 'RDC' : (chosenBien as any).etage ? `Étage ${(chosenBien as any).etage}` : ''}
+                                                                    {(chosenBien as any).surface_m2 ? ` · ${(chosenBien as any).surface_m2} m²` : ''}
+                                                                    {(chosenBien as any).terrain?.nom_projet ? ` · Projet: ${(chosenBien as any).terrain.nom_projet}` : ''}
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setEditBienId('')}
+                                                            className="shrink-0 px-3 py-1.5 bg-white border border-emerald-300 text-emerald-700 hover:bg-emerald-100 rounded-lg text-xs font-semibold transition"
+                                                        >
+                                                            Changer / Retirer
+                                                        </button>
+                                                    </div>
+                                                );
+                                            }
+                                            return (
+                                                <div className="space-y-2">
+                                                    <div className="relative">
+                                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
+                                                        <input
+                                                            type="text"
+                                                            value={editBienSearchTerm}
+                                                            onChange={e => setEditBienSearchTerm(e.target.value)}
+                                                            placeholder="N° appartement, immeuble, type..."
+                                                            className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                                        />
+                                                        {editBienSearchTerm && (
+                                                            <button type="button" onClick={() => setEditBienSearchTerm('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                                                                <X size={13} />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                    <div className="max-h-48 overflow-y-auto space-y-1 p-1 bg-white border border-slate-200 rounded-lg shadow-inner">
+                                                        {filtered.length > 0 ? filtered.map(b => {
+                                                            const isCurrentBien = currentBienIds.has(b.id);
+                                                            const isClickable = b.statut === 'Libre' || isCurrentBien;
+                                                            return (
+                                                                <button
+                                                                    key={b.id}
+                                                                    type="button"
+                                                                    disabled={!isClickable}
+                                                                    onClick={() => { if (isClickable) { setEditBienId(String(b.id)); setEditBienSearchTerm(''); } }}
+                                                                    className={`w-full text-left px-3 py-2 rounded-lg border border-transparent transition flex items-center justify-between group ${isClickable ? 'hover:bg-emerald-50 hover:border-emerald-200 cursor-pointer' : 'opacity-50 cursor-not-allowed bg-slate-50/50'}`}
+                                                                >
+                                                                    <div className="min-w-0">
+                                                                        <p className={`text-xs font-semibold ${isClickable ? 'text-slate-800 group-hover:text-emerald-900' : 'text-slate-500'}`}>
+                                                                            {b.type_bien === 'Appartement' ? 'Bloc' : b.type_bien}
+                                                                            {b.nom ? ` (${b.nom})` : ''}
+                                                                            {(b as any).immeuble ? ` · Imm. ${(b as any).immeuble}` : ''}
+                                                                            {b.num_appartement ? ` · Appt ${b.num_appartement}` : ''}
+                                                                        </p>
+                                                                        <p className="text-[11px] text-slate-400 font-medium">
+                                                                            {(b as any).etage === 0 ? 'RDC' : (b as any).etage ? `Étage ${(b as any).etage}` : ''}
+                                                                            {(b as any).surface_m2 ? ` · ${(b as any).surface_m2} m²` : ''}
+                                                                            {(b as any).terrain?.nom_projet ? ` · Projet: ${(b as any).terrain.nom_projet}` : ''}
+                                                                        </p>
+                                                                    </div>
+                                                                    <span className={`shrink-0 px-2 py-0.5 text-[10px] font-semibold rounded-md ${
+                                                                        isCurrentBien ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                                                        : b.statut === 'Libre' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                                                    }`}>
+                                                                        {isCurrentBien ? '🟠 Actuel' : b.statut === 'Libre' ? '🟢 Libre' : '🔴 Pris'}
+                                                                    </span>
+                                                                </button>
+                                                            );
+                                                        }) : (
+                                                            <div className="py-5 text-center text-xs text-slate-400">
+                                                                Aucun bien trouvé{editBienSearchTerm ? ` pour "${editBienSearchTerm}"` : ''}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()}
                                     </div>
                                 )}
 
 
-                                {editBienId && editFormData.statut === 'Actif' && (
+                                {editBienId && (editFormData.statut === 'Actif' || editFormData.statut === 'Inactif' || editFormData.statut === 'Juridique') && (
                                     <div className="grid grid-cols-3 gap-3 duration-300">
                                         <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100 flex flex-col gap-2">
                                             <p className="text-xs font-medium text-blue-900">Finition</p>
@@ -1552,7 +1940,7 @@ const Clients = () => {
                                     </div>
                                 )}
 
-                                {editBienId && editFormData.statut === 'Actif' && editFormData.avec_contrat && (
+                                {editBienId && (editFormData.statut === 'Actif' || editFormData.statut === 'Inactif') && editFormData.avec_contrat && (
                                     <div className="duration-300 mt-4">
                                         <div className="flex items-center justify-between mb-2">
                                             <label className="block text-xs font-medium text-slate-600">Contrat Scanné (PDF/Image)</label>
@@ -1614,7 +2002,7 @@ const Clients = () => {
                 isDetailsModalOpen && detailClient && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 duration-200 bg-slate-950/50 animate-fade-in">
                         <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col duration-200 ring-1 ring-slate-900/5 animate-dialog-in">
-                            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-blue-50/30">
+                            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-blue-50/30 shrink-0">
                                 <div className="flex items-center gap-3">
                                     <div className="hidden">
                                         <Info size={20} />
@@ -1624,13 +2012,29 @@ const Clients = () => {
                                         <p className="text-xs text-slate-400 font-medium">Réf: #{detailClient.id}</p>
                                     </div>
                                 </div>
-                                <button onClick={() => setIsDetailsModalOpen(false)} className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 transition-colors hover:text-slate-900 hover:bg-slate-100">
-                                    <X size={16} />
-                                </button>
+                                <div className="flex items-center gap-2">
+                                    {detailClient.statut !== 'Annulé' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setIsDetailsModalOpen(false);
+                                                handleOpenCancelClient(detailClient);
+                                            }}
+                                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-600 hover:text-white border border-rose-200 transition"
+                                            title="Annuler ce contrat et définir le remboursement"
+                                        >
+                                            <UserX size={14} />
+                                            <span>Annuler le Contrat</span>
+                                        </button>
+                                    )}
+                                    <button onClick={() => setIsDetailsModalOpen(false)} className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 transition-colors hover:text-slate-900 hover:bg-slate-100">
+                                        <X size={16} />
+                                    </button>
+                                </div>
                             </div>
 
-                            <div className="px-6 py-3 bg-blue-600/5 border-b border-blue-100 flex items-center justify-between">
-                                <span className="text-xs font-semibold text-blue-400">Assistant CRM Intelligent</span>
+                            <div className="px-6 py-3 bg-blue-600/5 border-b border-blue-100 flex items-center justify-between shrink-0">
+                                <span className="text-xs font-semibold text-blue-600">Assistant CRM Intelligent</span>
                                 <button
                                     onClick={() => handleGenerateEmailWithAI(detailClient)}
                                     disabled={isAILoading}
@@ -1642,6 +2046,35 @@ const Clients = () => {
                             </div>
 
                             <div className="flex-1 overflow-y-auto p-6 space-y-6">
+                                {detailClient.statut === 'Annulé' && (
+                                    <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl space-y-2">
+                                        <div className="flex items-center gap-2 text-rose-800 font-bold text-sm">
+                                            <AlertTriangle size={18} className="text-rose-600 shrink-0" />
+                                            <span>Dossier Annulé — Récapitulatif Financier (Remboursement & Pénalité)</span>
+                                        </div>
+                                        <div className="text-xs text-rose-900/90 whitespace-pre-line font-medium leading-relaxed bg-white/90 p-3 rounded-lg border border-rose-100 max-h-52 overflow-y-auto">
+                                            {detailClient.observation || "Contrat annulé."}
+                                        </div>
+                                    </div>
+                                )}
+                                {detailClient.statut === 'Juridique' && (
+                                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-3">
+                                        <span className="text-lg">⚖️</span>
+                                        <div>
+                                            <p className="text-xs font-bold text-amber-800">Dossier Juridique</p>
+                                            <p className="text-xs text-amber-700">
+                                                {detailClient.numero_decision ? `Décision N° ${detailClient.numero_decision}` : 'Numéro de décision non renseigné'}
+                                                {detailClient.sous_statut ? ` · ${detailClient.sous_statut}` : ''}
+                                            </p>
+                                        </div>
+                                    </div>
+                                )}
+                                {detailClient.statut === 'Inactif' && (
+                                    <div className="p-3 bg-slate-100 border border-slate-200 rounded-xl flex items-center gap-3">
+                                        <span className="text-slate-500 text-sm font-bold">Inactif</span>
+                                        {detailClient.sous_statut && <span className="text-xs text-slate-500">· {detailClient.sous_statut}</span>}
+                                    </div>
+                                )}
                                 <div className="grid grid-cols-3 gap-4">
                                     <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
                                         <p className="text-xs font-medium text-slate-400 mb-1">Prix Global</p>
@@ -1708,6 +2141,45 @@ const Clients = () => {
                                                 <span className="text-slate-400">Date Réservation:</span>
                                                 <span className="font-semibold text-slate-700">{detailClient.date_reservation || 'N/A'}</span>
                                             </div>
+                                            {detailClient.date_adhesion && (
+                                                <div className="flex justify-between text-sm">
+                                                    <span className="text-slate-400">Date d'adhésion:</span>
+                                                    <span className="font-semibold text-slate-700">
+                                                        {(() => {
+                                                            const iso = frToIso(detailClient.date_adhesion!);
+                                                            return new Date(iso).toLocaleDateString('fr-MA', { year: 'numeric', month: 'long', day: 'numeric' });
+                                                        })()}
+                                                    </span>
+                                                </div>
+                                            )}
+                                            <div className="flex justify-between items-center text-sm">
+                                                <span className="text-slate-400">Statut:</span>
+                                                <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold ${
+                                                    detailClient.statut === 'Actif' ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
+                                                    : detailClient.statut === 'Juridique' ? 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/20'
+                                                    : detailClient.statut === 'Inactif' ? 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-500/20'
+                                                    : 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20'
+                                                }`}>
+                                                    {detailClient.statut || 'Actif'}
+                                                </span>
+                                            </div>
+                                            {detailClient.sous_statut && (
+                                                <div className="flex justify-between text-sm">
+                                                    <span className="text-slate-400">Raison:</span>
+                                                    <span className="font-semibold text-slate-600">{detailClient.sous_statut}</span>
+                                                </div>
+                                            )}
+                                            {detailClient.statut === 'Juridique' && detailClient.numero_decision && (
+                                                <div className="flex justify-between text-sm">
+                                                    <span className="text-slate-400">N° Décision:</span>
+                                                    <button
+                                                        onClick={() => navigate(`/contentieux?search=${encodeURIComponent(detailClient.numero_decision!)}`)}
+                                                        className="font-semibold text-amber-700 hover:text-amber-900 hover:underline transition"
+                                                    >
+                                                        #{detailClient.numero_decision} ↗
+                                                    </button>
+                                                </div>
+                                            )}
                                             {detailClient.biens && detailClient.biens.length > 0 && detailClient.statut !== 'Annulé' && (
                                                 <>
                                                     <div className="flex justify-between items-center text-sm pt-2 border-t border-slate-50 mt-2">
@@ -1905,10 +2377,11 @@ const Clients = () => {
                                                                     {p.bien.type_bien} {p.bien.num_appartement ? <>Bloc #<MarkdownText text={p.bien.num_appartement} /></> : `ID #${p.bien.id}`}
                                                                 </div>
                                                             )}
-                                                            {(p.reference_no || p.bank_name) && (
+                                                            {(p.reference_no || p.bank_name || (p as any).recu_par) && (
                                                                 <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400 font-medium">
                                                                     {p.reference_no && <span>Réf: {p.reference_no}</span>}
                                                                     {p.bank_name && <span>• {p.bank_name}</span>}
+                                                                    {(p as any).recu_par && <span className="text-slate-500">• Reçu par: <span className="font-semibold text-slate-600">{(p as any).recu_par}</span></span>}
                                                                 </div>
                                                             )}
                                                         </div>
@@ -2119,7 +2592,7 @@ const Clients = () => {
                                 <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
                                     {availableBiens
                                         .filter(b => b.statut === 'Libre')
-                                        .filter(b => b.statut === 'Libre')
+                                        .filter(b => filterTerrain === 'all' || String(b.terrain_id) === filterTerrain)
                                         .filter(b => {
                                             // Filter by UI Pills
                                             if (assocBienTypeFilter !== 'all' && b.type_bien !== assocBienTypeFilter) return false;
@@ -2424,28 +2897,94 @@ const Clients = () => {
                                     </div>
                                 </div>
 
+                                {/* Pénalité Section */}
                                 <div>
-                                    <label className="block text-xs font-medium mb-2 text-slate-600">Montant du Remboursement (DH)</label>
+                                    <div className="flex items-center justify-between mb-2">
+                                        <label className="text-xs font-medium text-slate-700">Pénalité d'annulation</label>
+                                        <span className="text-[11px] text-slate-400">Pourcentage rapide</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 mb-2.5">
+                                        {[0, 5, 10, 15, 20].map((pct) => (
+                                            <button
+                                                key={pct}
+                                                type="button"
+                                                onClick={() => handleApplyPenaltyPct(pct)}
+                                                className={`flex-1 py-1 text-xs font-semibold rounded-lg border transition ${clientCancelPenaltyPct === pct
+                                                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                                    }`}
+                                            >
+                                                {pct}%
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div className="relative">
+                                        <input
+                                            type="text"
+                                            value={clientCancelPenaltyAmount}
+                                            onChange={(e) => handleCancelPenaltyAmountChange(e.target.value)}
+                                            className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                            placeholder="0.00"
+                                        />
+                                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">DH</span>
+                                    </div>
+                                </div>
+
+                                {/* Autres déductions */}
+                                <div>
+                                    <label className="block text-xs font-medium mb-1.5 text-slate-700">Autres Déductions / Frais de dossier (DH)</label>
+                                    <div className="relative">
+                                        <input
+                                            type="text"
+                                            value={clientCancelOtherDeductions}
+                                            onChange={(e) => handleCancelOtherDeductionsChange(e.target.value)}
+                                            className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                            placeholder="0.00"
+                                        />
+                                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">DH</span>
+                                    </div>
+                                </div>
+
+                                {/* Montant du remboursement (saisie manuelle ou calculée) */}
+                                <div>
+                                    <div className="flex items-center justify-between mb-1.5">
+                                        <label className="text-xs font-medium text-slate-700">Montant du Remboursement (DH)</label>
+                                        <span className="text-[11px] text-brand-600 font-medium">Modifiable librement</span>
+                                    </div>
                                     <div className="relative">
                                         <input
                                             type="text"
                                             value={clientRefundAmount}
                                             onChange={(e) => setClientRefundAmount(formatNumber(e.target.value))}
-                                            className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                                            className="w-full pl-10 pr-4 py-2 bg-white border border-emerald-300 rounded-lg text-sm font-semibold text-emerald-950 placeholder:text-slate-400 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
                                             placeholder="0.00"
                                         />
-                                        <Banknote className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
+                                        <Banknote className="absolute left-3 top-1/2 -translate-y-1/2 text-emerald-600" size={18} />
                                     </div>
-                                    <p className="mt-2 text-xs text-slate-400 font-medium">Laissez vide ou 0 si aucun remboursement n'est effectué.</p>
+                                    <p className="mt-1 text-[11px] text-slate-400">Vous pouvez saisir manuellement le montant à reverser au client.</p>
+                                </div>
+
+                                {/* Reste conservé par l'entreprise */}
+                                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-xs font-semibold text-slate-600">Reste conservé (Société) :</span>
+                                        <span className="text-sm font-bold font-mono text-slate-900">
+                                            {formatNumber(Math.max(0, clientPaid(clientToCancel as any) - parseNumber(clientRefundAmount)))} DH
+                                        </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-400">
+                                        Total versé ({formatNumber(clientPaid(clientToCancel as any))} DH) - Remboursement ({clientRefundAmount || '0'} DH)
+                                    </p>
                                 </div>
 
                                 <div>
-                                    <label className="block text-xs font-medium mb-2 text-slate-600">Motif / Notes</label>
+                                    <label className="block text-xs font-medium mb-1.5 text-slate-700">Motif d'annulation / Observations</label>
                                     <textarea
                                         value={clientCancelNotes}
                                         onChange={(e) => setClientCancelNotes(e.target.value)}
-                                        className="w-full resize-none pl-3 pr-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500"
-                                        placeholder="Précisez le motif de l'annulation..."
+                                        className="w-full resize-none pl-3 pr-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                        placeholder="Précisez le motif de l'annulation ou toute note utile..."
+                                        rows={3}
                                     />
                                 </div>
 
@@ -2453,14 +2992,14 @@ const Clients = () => {
                                     <button
                                         type="button"
                                         onClick={() => setIsClientCancelModalOpen(false)}
-                                        className="flex-1 h-14 bg-slate-50 text-slate-500 rounded-lg font-semibold hover:bg-slate-100 transition text-xs"
+                                        className="flex-1 h-12 bg-slate-50 text-slate-500 rounded-lg font-semibold hover:bg-slate-100 transition text-xs"
                                     >
                                         Fermer
                                     </button>
                                     <button
                                         type="submit"
                                         disabled={isSubmittingClientCancel}
-                                        className="flex-[2] h-11 text-white rounded-lg font-medium transition shadow-sm active:scale-[0.98] flex items-center justify-center gap-2 text-sm bg-slate-900 hover:bg-slate-800"
+                                        className="flex-[2] h-12 text-white rounded-lg font-medium transition shadow-sm active:scale-[0.98] flex items-center justify-center gap-2 text-sm bg-rose-600 hover:bg-rose-700"
                                     >
                                         {isSubmittingClientCancel ? <Loader2 className="animate-spin" size={20} /> : "Confirmer l'Annulation"}
                                     </button>

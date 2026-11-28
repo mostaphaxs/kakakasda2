@@ -13,6 +13,9 @@
     "allow-get-api-config",
     "allow-open-url",
     "allow-import-database",
-    "allow-export-database"
+    "allow-export-database",
+    "allow-get-database-path",
+    "allow-get-network-info",
+    "allow-set-network-access"
   ]
 }

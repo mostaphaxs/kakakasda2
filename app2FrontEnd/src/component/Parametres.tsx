@@ -372,8 +372,16 @@ function AiTab({ initial }: { initial: AppSettings }) {
 // ── Accès réseau: use the app from a phone or another PC of the office, in a browser ──
 function NetworkSection() {
     const [info, setInfo] = useState<{ wanted: boolean; active: boolean; ip: string | null; port: number } | null>(null);
-    const load = () => invoke<typeof info>('get_network_info').then(setInfo).catch(() => setInfo(null));
+    const [error, setError] = useState<string | null>(null);
+    const load = () => invoke<typeof info>('get_network_info').then(i => { setInfo(i); setError(null); }).catch(e => { setInfo(null); setError(String(e?.message ?? e)); });
     useEffect(() => { load(); }, []);
+    if (error) return (
+        // never hide the block silently: say why the switch is not available
+        <Section title="Accès réseau" desc="Utiliser l'application depuis un téléphone ou un autre PC du bureau, dans un navigateur.">
+            <p className="text-sm text-slate-600">L'accès réseau n'est pas disponible dans cette installation de l'application.</p>
+            <code className="mt-2 block px-3 py-2 rounded-lg bg-slate-50 ring-1 ring-inset ring-slate-200 text-xs text-slate-700 break-all">{error}</code>
+        </Section>
+    );
     if (!info) return null;
 
     const toggle = async (enabled: boolean) => {

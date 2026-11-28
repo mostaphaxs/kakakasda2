@@ -41,6 +41,7 @@ class PaymentsController extends Controller
             'bank_name'    => 'nullable|string',
             'bank_commission' => 'nullable|numeric|min:0',
             'notes'        => 'nullable|string',
+            'recu_par'     => 'nullable|string|max:100',
             'receipt'      => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
         ]);
 
@@ -135,6 +136,7 @@ class PaymentsController extends Controller
             'bank_name'    => 'nullable|string',
             'bank_commission' => 'nullable|numeric|min:0',
             'notes'        => 'nullable|string',
+            'recu_par'     => 'nullable|string|max:100',
             'receipt'      => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
         ]);
 

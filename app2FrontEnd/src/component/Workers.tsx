@@ -29,6 +29,35 @@ const frDay = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/');
 /** The day the mission ends (period) or takes place. */
 const missionBaseDate = (f: { type: string; start_date: string; end_date: string }) =>
     (f.type === 'periode' && f.end_date) ? f.end_date : f.start_date;
+
+// Fixed Moroccan public holidays (MM-DD)
+const MOROCCAN_HOLIDAYS = ['01-01','01-11','05-01','07-30','08-14','08-20','08-21','11-06','11-18'];
+function isNonWorkingDay(d: Date): boolean {
+    const day = d.getDay();
+    if (day === 0 || day === 6) return true;
+    const mmdd = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return MOROCCAN_HOLIDAYS.includes(mmdd);
+}
+/** Returns end date after exactly `workingDays` working days from startIso (inclusive) */
+function addWorkingDays(startIso: string, workingDays: number): string {
+    if (!startIso || workingDays <= 0) return startIso;
+    const cursor = new Date(`${startIso}T00:00:00`);
+    let counted = 0;
+    while (counted < workingDays) {
+        if (!isNonWorkingDay(cursor)) counted++;
+        if (counted < workingDays) cursor.setDate(cursor.getDate() + 1);
+    }
+    return isoDay(cursor);
+}
+/** Count non-working days (weekends + holidays) between two ISO dates (inclusive) */
+function countNonWorkingDays(startIso: string, endIso: string): number {
+    if (!startIso || !endIso) return 0;
+    const end = new Date(`${endIso}T00:00:00`);
+    const cursor = new Date(`${startIso}T00:00:00`);
+    let count = 0;
+    while (cursor <= end) { if (isNonWorkingDay(cursor)) count++; cursor.setDate(cursor.getDate() + 1); }
+    return count;
+}
 /** Due date for a payment term, counted from the end of the mission. */
 function payDueDate(term: PayTerm, base: string, custom: string): string {
     if (term === 'date') return custom;
@@ -67,11 +96,15 @@ interface WorkerMission {
     id: number;
     ouvrier_id: number;
     terrain_id: number | null;
-    type: 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait';
+    type: 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait' | 'quinzaine';
     start_date: string;
     end_date: string | null;
     payment_due_date?: string | null;
     quantity: number;
+    days_absent?: number;
+    daily_rate?: number;
+    is_recurring_15j?: boolean;
+    cycle_number?: number;
     unit_price: number;
     total_amount: number;
     description: string | null;
@@ -160,6 +193,7 @@ const Workers = () => {
 
     // Form Data
     const [showArchived, setShowArchived] = useState(false);
+    const [filterZeroBalance, setFilterZeroBalance] = useState(false);
 
     // WhatsApp Confirmation Modal
     const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
@@ -183,15 +217,30 @@ const Workers = () => {
     });
     const [scanFile, setScanFile] = useState<File | null>(null);
 
+    const [absenceModalMission, setAbsenceModalMission] = useState<WorkerMission | null>(null);
+    const [absenceInput, setAbsenceInput] = useState('0');
+    const [isSubmittingAbsence, setIsSubmittingAbsence] = useState(false);
+
     const [missionForm, setMissionForm] = useState({
         terrain_id: '',
         bien_id: '',
-        type: 'journalier' as 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait',
+        type: 'quinzaine' as 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait' | 'quinzaine',
         start_date: new Date().toISOString().split('T')[0],
-        end_date: '',
-        payment_term: 'fin' as PayTerm,
-        payment_due_date: '',
-        quantity: '1',
+        end_date: (() => {
+            const d = new Date();
+            d.setDate(d.getDate() + 14);
+            return isoDay(d);
+        })(),
+        payment_term: '15j' as PayTerm,
+        payment_due_date: (() => {
+            const d = new Date();
+            d.setDate(d.getDate() + 14);
+            return isoDay(d);
+        })(),
+        quantity: '15',
+        days_absent: '0',
+        daily_rate: '',
+        is_recurring_15j: true,
         unit_price: '',
         description: '',
         partner_name: '',
@@ -250,6 +299,7 @@ const Workers = () => {
     ];
 
     const MISSION_TYPES = [
+        { value: 'quinzaine', label: 'Quinzaine (15j)', icon: <Calendar size={16} />, desc: 'Paiement automatique tous les 15 jours' },
         { value: 'journalier', label: 'Journée simple', icon: <Clock size={16} />, desc: 'Travail ponctuel (1 jour)' },
         { value: 'periode', label: 'Période (Multijours)', icon: <Calendar size={16} />, desc: 'Contrat sur une durée' },
         { value: 'm2', label: 'Mètre Carré (m²)', icon: <Maximize size={16} />, desc: 'Paiement à la surface' },
@@ -327,19 +377,7 @@ const Workers = () => {
         fetchBiens();
     }, []);
 
-    // Auto-calculate quantity for period missions
-    useEffect(() => {
-        if (missionForm.type === 'periode' && missionForm.start_date && missionForm.end_date) {
-            const start = new Date(missionForm.start_date);
-            const end = new Date(missionForm.end_date);
-            const diffTime = end.getTime() - start.getTime();
-            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
-
-            if (diffDays > 0) {
-                setMissionForm(prev => ({ ...prev, quantity: diffDays.toString() }));
-            }
-        }
-    }, [missionForm.start_date, missionForm.end_date, missionForm.type]);
+    // No auto-calc from dates: quantity = working days (user input), end_date is derived from start + quantity
 
     // Smart Price Memory Effect
     useEffect(() => {
@@ -521,9 +559,12 @@ const Workers = () => {
         e.preventDefault();
         if (!selectedWorker) return;
 
-        const quantityNum = parseNumber(missionForm.quantity);
+        const quantityNum = missionForm.type === 'quinzaine' ? 15 : parseNumber(missionForm.quantity);
         const unitPriceNum = parseNumber(missionForm.unit_price);
-        const totalAmount = missionForm.type === 'forfait' ? unitPriceNum : quantityNum * unitPriceNum;
+        const daysAbsentNum = parseNumber(missionForm.days_absent);
+        const isRecurring = missionForm.type === 'quinzaine' || missionForm.is_recurring_15j;
+        const effectiveQty = Math.max(0, quantityNum - daysAbsentNum);
+        const totalAmount = missionForm.type === 'forfait' ? unitPriceNum : effectiveQty * unitPriceNum;
         const partnerShareNum = missionForm.isSplit ? parseNumber(missionForm.partner_share) : 0;
 
         if (missionForm.isSplit) {
@@ -544,21 +585,110 @@ const Workers = () => {
                 method: 'POST',
                 body: JSON.stringify({
                     ...missionData,
+                    type: missionForm.type === 'quinzaine' ? 'periode' : missionForm.type,
+                    is_recurring_15j: isRecurring,
                     payment_due_date: payDueDate(payment_term, missionBaseDate(missionForm), missionForm.payment_due_date) || null,
                     quantity: quantityNum,
+                    days_absent: daysAbsentNum,
+                    daily_rate: unitPriceNum,
                     unit_price: unitPriceNum,
                     partner_id: missionForm.partner_id || null,
                     partner_share: partnerShareNum,
                 })
             });
-            toast.success('Mission enregistrée');
+            toast.success('Mission enregistrée avec succès');
             setIsMissionModalOpen(false);
-            setMissionForm({ ...missionForm, partner_id: '', partnerSearchTerm: '', bien_id: '', bienSearchTerm: '', partner_share: '0', isSplit: false });
-            fetchWorkers();
+            setMissionForm({ ...missionForm, partner_id: '', partnerSearchTerm: '', bien_id: '', bienSearchTerm: '', partner_share: '0', isSplit: false, days_absent: '0' });
+            await fetchWorkers();
+            const updated = await apiFetch<Worker>(`/ouvriers/${selectedWorker.id}`);
+            setSelectedWorker(updated);
         } catch (err: any) {
             toast.error(err.message || 'Erreur lors de l’ajout de la mission');
         } finally {
             setIsSubmitting(false);
+        }
+    };
+
+    const handleGenerateNextQuinzaine = async (workerId: number, missionId: number) => {
+        setIsSubmitting(true);
+        try {
+            await apiFetch(`/ouvriers/${workerId}/next-quinzaine`, {
+                method: 'POST',
+                body: JSON.stringify({ mission_id: missionId })
+            });
+            toast.success('Quinzaine suivante (+15j) générée avec succès !');
+            await fetchWorkers();
+            const updated = await apiFetch<Worker>(`/ouvriers/${workerId}`);
+            setSelectedWorker(updated);
+        } catch (err: any) {
+            toast.error(err.message || 'Erreur lors de la génération de la quinzaine');
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    const handleFinishJob = async (missionId: number) => {
+        if (!await confirmDialog("Confirmer la fin du travail pour cette mission ? Cela arrêtera le cycle de paie automatique de 15 jours.")) return;
+        setIsSubmitting(true);
+        try {
+            await apiFetch(`/ouvrier-missions/${missionId}/finish`, {
+                method: 'POST'
+            });
+            toast.success('Travail clôturé avec succès.');
+            await fetchWorkers();
+            if (selectedWorker) {
+                const updated = await apiFetch<Worker>(`/ouvriers/${selectedWorker.id}`);
+                setSelectedWorker(updated);
+            }
+        } catch (err: any) {
+            toast.error(err.message || 'Erreur lors de la clôture du travail');
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    const handleOpenAbsenceModal = (mission: WorkerMission) => {
+        setAbsenceModalMission(mission);
+        setAbsenceInput(String(mission.days_absent || 0));
+    };
+
+    const handleSaveAbsence = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!absenceModalMission || !selectedWorker) return;
+        setIsSubmittingAbsence(true);
+        try {
+            const daysAbsentNum = parseNumber(absenceInput);
+            await apiFetch(`/ouvrier-missions/${absenceModalMission.id}`, {
+                method: 'PUT',
+                body: JSON.stringify({
+                    terrain_id: absenceModalMission.terrain_id,
+                    bien_id: absenceModalMission.bien_id,
+                    type: absenceModalMission.type === 'quinzaine' ? 'periode' : absenceModalMission.type,
+                    start_date: absenceModalMission.start_date,
+                    end_date: absenceModalMission.end_date,
+                    payment_due_date: absenceModalMission.payment_due_date,
+                    quantity: absenceModalMission.quantity,
+                    days_absent: daysAbsentNum,
+                    daily_rate: absenceModalMission.daily_rate || absenceModalMission.unit_price,
+                    unit_price: absenceModalMission.unit_price,
+                    description: absenceModalMission.description,
+                    partner_name: absenceModalMission.partner_name,
+                    partner_id: absenceModalMission.partner_id,
+                    partner_share: absenceModalMission.partner_share,
+                    is_recurring_15j: absenceModalMission.is_recurring_15j,
+                    cycle_number: absenceModalMission.cycle_number,
+                    status: absenceModalMission.status,
+                })
+            });
+            toast.success('Absences mises à jour avec succès.');
+            setAbsenceModalMission(null);
+            await fetchWorkers();
+            const updated = await apiFetch<Worker>(`/ouvriers/${selectedWorker.id}`);
+            setSelectedWorker(updated);
+        } catch (err: any) {
+            toast.error(err.message || 'Erreur lors de la mise à jour des absences');
+        } finally {
+            setIsSubmittingAbsence(false);
         }
     };
 
@@ -704,7 +834,10 @@ const Workers = () => {
     };
 
     const filteredWorkers = workers
-        .filter(w => w.status === (showArchived ? 'inactive' : 'active'))
+        .filter(w => {
+            if (filterZeroBalance) return (w.total_earned - w.paid_amount) === 0;
+            return w.status === (showArchived ? 'inactive' : 'active');
+        })
         .filter(worker => {
             const matchesSearch = worker.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                 worker.speciality.toLowerCase().includes(searchTerm.toLowerCase());
@@ -813,11 +946,18 @@ const Workers = () => {
                 </div>
                 <div className="flex items-center gap-3 w-full md:w-auto">
                     <button
-                        onClick={() => setShowArchived(!showArchived)}
+                        onClick={() => { setShowArchived(!showArchived); setFilterZeroBalance(false); }}
                         className={`px-4 py-2 rounded-lg text-sm font-medium transition border flex items-center gap-2 ${showArchived ? 'bg-amber-50 border-amber-200 text-amber-600' : 'bg-slate-50 border-slate-100 text-slate-400 hover:bg-slate-100'}`}
                     >
                         <Users size={16} />
                         {showArchived ? 'Voir Actifs' : 'Voir Archivés'}
+                    </button>
+                    <button
+                        onClick={() => { setFilterZeroBalance(!filterZeroBalance); setShowArchived(false); }}
+                        className={`px-4 py-2 rounded-lg text-sm font-medium transition border flex items-center gap-2 ${filterZeroBalance ? 'bg-blue-50 border-blue-200 text-blue-600' : 'bg-slate-50 border-slate-100 text-slate-400 hover:bg-slate-100'}`}
+                    >
+                        <TrendingUp size={16} />
+                        Soldés (0)
                     </button>
 
                     <div className="relative w-full md:w-48">
@@ -880,15 +1020,19 @@ const Workers = () => {
                                 </tr>
                             ) : filteredWorkers.map(worker => {
                                 const balance = worker.total_earned - worker.paid_amount;
+                                const isInactive = worker.status === 'inactive';
                                 return (
-                                    <tr key={worker.id} className="group hover:bg-slate-50 transition-colors">
+                                    <tr key={worker.id} className={`group transition-colors ${isInactive ? 'bg-slate-50/70 hover:bg-slate-100/60' : 'hover:bg-slate-50'}`}>
                                         <td className="px-4 py-3">
                                             <div className="flex items-center gap-4">
-                                                <div className="inline-flex flex-shrink-0 text-slate-400">
+                                                <div className={`inline-flex flex-shrink-0 ${isInactive ? 'text-slate-300' : 'text-slate-400'}`}>
                                                     <User size={18} />
                                                 </div>
                                                 <div>
-                                                    <p className="font-semibold text-slate-900 text-sm">{worker.name}</p>
+                                                    <div className="flex items-center gap-2">
+                                                        <p className="font-semibold text-slate-900 text-sm">{worker.name}</p>
+                                                        {isInactive && <span className="inline-flex items-center whitespace-nowrap px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500">Inactif</span>}
+                                                    </div>
                                                     <p className="text-xs font-medium text-slate-400 flex items-center gap-1">
                                                         <Phone size={10} /> {worker.phone || '—'}
                                                         {worker.phone_whatsapp && (
@@ -938,8 +1082,8 @@ const Workers = () => {
                                             </div>
                                         </td>
                                         <td className="px-4 py-3 text-center">
-                                            <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl border font-semibold text-xs tabular-nums shadow-sm ${balance > 0 ? 'bg-rose-50 !border-rose-100 text-rose-600' : 'bg-blue-50 border-blue-100 text-blue-600'}`}>
-                                                {balance.toLocaleString('fr-MA')} <span className="text-[9px]">DH</span>
+                                            <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl border font-semibold text-xs tabular-nums shadow-sm ${balance > 0 ? 'bg-rose-50 !border-rose-100 text-rose-600' : 'bg-emerald-50 border-emerald-100 text-emerald-600'}`}>
+                                                {balance === 0 ? '✓ Soldé' : <>{balance.toLocaleString('fr-MA')} <span className="text-[9px]">DH</span></>}
                                             </div>
                                         </td>
                                         <td className="px-4 py-3 text-right">
@@ -1190,12 +1334,29 @@ const Workers = () => {
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div className="col-span-full">
                                         <label className="block text-xs font-medium mb-2 text-slate-600">Type de Pointage/Tâche</label>
-                                        <div className="grid grid-cols-3 md:grid-cols-5 gap-2">
+                                        <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
                                             {MISSION_TYPES.map(type => (
                                                 <button
                                                     key={type.value}
                                                     type="button"
-                                                    onClick={() => setMissionForm({ ...missionForm, type: type.value as any })}
+                                                    onClick={() => {
+                                                        if (type.value === 'quinzaine') {
+                                                            const sDate = missionForm.start_date || new Date().toISOString().split('T')[0];
+                                                            const endStr = addWorkingDays(sDate, 15);
+                                                            setMissionForm({
+                                                                ...missionForm,
+                                                                type: 'quinzaine',
+                                                                quantity: '15',
+                                                                end_date: endStr,
+                                                                payment_term: '15j',
+                                                                payment_due_date: endStr,
+                                                                is_recurring_15j: true,
+                                                                days_absent: missionForm.days_absent || '0',
+                                                            });
+                                                        } else {
+                                                            setMissionForm({ ...missionForm, type: type.value as any, is_recurring_15j: false });
+                                                        }
+                                                    }}
                                                     className={`flex flex-col items-center justify-center p-3 rounded-lg border-2 transition gap-2 ${missionForm.type === type.value
                                                         ? 'bg-emerald-50 border-emerald-500 text-emerald-700 shadow-sm'
                                                         : 'bg-slate-50 border-transparent text-slate-400 hover:bg-slate-100'
@@ -1269,20 +1430,29 @@ const Workers = () => {
                                         </div>
                                     )}
 
-                                    <div className={`col-span-full ${missionForm.type === 'periode' ? 'grid grid-cols-2 gap-4' : 'grid grid-cols-1'}`}>
+                                    <div className={`col-span-full ${(missionForm.type === 'periode' || missionForm.type === 'quinzaine') ? 'grid grid-cols-2 gap-4' : 'grid grid-cols-1'}`}>
                                         <div>
                                             <label className="block text-xs font-medium mb-2 text-slate-600">
-                                                {missionForm.type === 'periode' ? 'Date Début' : 'Date de Mission'}
+                                                {(missionForm.type === 'periode' || missionForm.type === 'quinzaine') ? 'Date Début' : 'Date de Mission'}
                                             </label>
                                             <input
                                                 type="date"
                                                 required
                                                 value={missionForm.start_date}
-                                                onChange={(e) => setMissionForm({ ...missionForm, start_date: e.target.value })}
+                                                onChange={(e) => {
+                                                    const s = e.target.value;
+                                                    if ((missionForm.type === 'quinzaine' || missionForm.type === 'periode') && s) {
+                                                        const qty = missionForm.type === 'quinzaine' ? 15 : (parseNumber(missionForm.quantity) || 15);
+                                                        const endStr = addWorkingDays(s, qty);
+                                                        setMissionForm({ ...missionForm, start_date: s, end_date: endStr, payment_due_date: endStr });
+                                                    } else {
+                                                        setMissionForm({ ...missionForm, start_date: s });
+                                                    }
+                                                }}
                                                 className="w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500"
                                             />
                                         </div>
-                                        {missionForm.type === 'periode' && (
+                                        {(missionForm.type === 'periode' || missionForm.type === 'quinzaine') && (
                                             <div>
                                                 <label className="block text-xs font-medium mb-2 text-slate-600">Date Fin</label>
                                                 <input
@@ -1296,46 +1466,110 @@ const Workers = () => {
                                         )}
                                     </div>
 
-
-                                    <PayTermField
-                                        term={missionForm.payment_term}
-                                        customDate={missionForm.payment_due_date}
-                                        baseDate={missionBaseDate(missionForm)}
-                                        onChange={(payment_term, payment_due_date) => setMissionForm({ ...missionForm, payment_term, payment_due_date })}
-                                    />
+                                    {missionForm.type !== 'quinzaine' && (
+                                        <PayTermField
+                                            term={missionForm.payment_term}
+                                            customDate={missionForm.payment_due_date}
+                                            baseDate={missionBaseDate(missionForm)}
+                                            onChange={(payment_term, payment_due_date) => setMissionForm({ ...missionForm, payment_term, payment_due_date })}
+                                        />
+                                    )}
 
                                     {missionForm.type !== 'forfait' && (
                                         <div>
                                             <label className="block text-xs font-medium mb-2 text-slate-600">
-                                                {missionForm.type === 'journalier' ? 'Nombre de Jours' : missionForm.type === 'periode' ? 'Jours travaillés' : missionForm.type === 'm2' ? 'Surface (m²)' : 'Longueur (ml)'}
+                                                {missionForm.type === 'quinzaine' ? 'Jours du cycle' : missionForm.type === 'journalier' ? 'Nombre de Jours' : missionForm.type === 'periode' ? 'Jours prévus' : missionForm.type === 'm2' ? 'Surface (m²)' : 'Longueur (ml)'}
                                             </label>
                                             <input
                                                 type="text"
                                                 required
                                                 placeholder="0"
                                                 value={missionForm.quantity}
-                                                onChange={(e) => setMissionForm({ ...missionForm, quantity: formatNumber(e.target.value) })}
+                                                onChange={(e) => {
+                                                    const newQty = parseNumber(formatNumber(e.target.value));
+                                                    const newEnd = (missionForm.type === 'quinzaine' || missionForm.type === 'periode') && newQty > 0 && missionForm.start_date
+                                                        ? addWorkingDays(missionForm.start_date, newQty)
+                                                        : missionForm.end_date;
+                                                    setMissionForm({ ...missionForm, quantity: formatNumber(e.target.value), end_date: newEnd });
+                                                }}
                                                 className="w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500"
                                             />
-                                            {missionForm.type === 'periode' && (
-                                                <p className="mt-1 text-xs text-slate-400">Calculé d'après les dates — modifiez-le si moins de jours ont été travaillés.</p>
-                                            )}
+                                            {(missionForm.type === 'quinzaine' || missionForm.type === 'periode') && missionForm.start_date && missionForm.end_date && (() => {
+                                                const skipped = countNonWorkingDays(missionForm.start_date, missionForm.end_date);
+                                                return skipped > 0 ? (
+                                                    <p className="mt-1 text-xs text-amber-500 font-medium">{skipped} j non travaillés (WE + fériés) exclus automatiquement</p>
+                                                ) : null;
+                                            })()}
                                         </div>
                                     )}
 
                                     <div>
                                         <label className="block text-xs font-medium mb-2 text-slate-600">
-                                            {missionForm.type === 'forfait' ? 'Montant Total du Forfait' : 'Prix Unitaire (DH)'}
+                                            {missionForm.type === 'forfait' ? 'Montant Total du Forfait' : 'Tarif Journalier / Unitaire (DH)'}
                                         </label>
                                         <input
                                             type="text"
                                             required
-                                            placeholder="0"
+                                            placeholder="Ex: 100"
                                             value={missionForm.unit_price}
                                             onChange={(e) => setMissionForm({ ...missionForm, unit_price: formatNumber(e.target.value) })}
                                             className="w-full pl-3 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500"
                                         />
                                     </div>
+
+                                    {/* Pointage des Absences */}
+                                    {(missionForm.type === 'quinzaine' || missionForm.type === 'periode' || missionForm.type === 'journalier') && (
+                                        <div className="col-span-full bg-slate-50 border border-slate-200 p-4 rounded-xl space-y-3">
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-xs font-semibold text-slate-700">Pointage des Absences</span>
+                                                <span className="text-[11px] text-slate-400">Déduction directe du salaire</span>
+                                            </div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                <div>
+                                                    <label className="block text-xs font-medium text-slate-600 mb-1">Jours d'absence</label>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="0.5"
+                                                        value={missionForm.days_absent}
+                                                        onChange={(e) => setMissionForm({ ...missionForm, days_absent: e.target.value })}
+                                                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm font-semibold outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20"
+                                                        placeholder="0"
+                                                    />
+                                                </div>
+                                                <div className="flex flex-col justify-center bg-white p-2.5 rounded-lg border border-slate-200 text-xs space-y-1">
+                                                    <div className="flex justify-between text-slate-500">
+                                                        <span>Brut ({missionForm.quantity || '0'} j) :</span>
+                                                        <span>{((parseNumber(missionForm.quantity) || 0) * (parseNumber(missionForm.unit_price) || 0)).toLocaleString('fr-MA')} DH</span>
+                                                    </div>
+                                                    {parseNumber(missionForm.days_absent) > 0 && (
+                                                        <div className="flex justify-between text-rose-600 font-semibold">
+                                                            <span>Déduction ({missionForm.days_absent} j) :</span>
+                                                            <span>-{((parseNumber(missionForm.days_absent) || 0) * (parseNumber(missionForm.unit_price) || 0)).toLocaleString('fr-MA')} DH</span>
+                                                        </div>
+                                                    )}
+                                                    <div className="flex justify-between text-emerald-700 font-bold border-t pt-1">
+                                                        <span>Net à payer :</span>
+                                                        <span>{(Math.max(0, (parseNumber(missionForm.quantity) || 0) - (parseNumber(missionForm.days_absent) || 0)) * (parseNumber(missionForm.unit_price) || 0)).toLocaleString('fr-MA')} DH</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            {missionForm.type === 'quinzaine' && (
+                                                <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={missionForm.is_recurring_15j}
+                                                        onChange={(e) => setMissionForm({ ...missionForm, is_recurring_15j: e.target.checked })}
+                                                        className="rounded text-emerald-600 focus:ring-emerald-500"
+                                                    />
+                                                    <span className="text-xs text-slate-700 font-medium">
+                                                        Cycle automatique chaque 15 jours (jusqu'à ce que vous cliquiez sur "Fin du travail")
+                                                    </span>
+                                                </label>
+                                            )}
+                                        </div>
+                                    )}
 
                                     <div className="col-span-full">
                                         <label className="block text-xs font-medium mb-2 text-slate-600">Description / Tâche précise</label>
@@ -1743,14 +1977,33 @@ const Workers = () => {
                                                                                     <UserCheck size={10} /> Associé (Ad-hoc): {m.partner_name}
                                                                                 </p>
                                                                             ) : null}
-                                                                            <div className="mt-1">
+                                                                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                                                                 <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-medium bg-white text-slate-700 ring-1 ring-inset ring-slate-600/20">
                                                                                     {m.start_date} {m.end_date ? `au ${m.end_date}` : ''}
                                                                                 </span>
+                                                                                {m.is_recurring_15j && (
+                                                                                    <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-semibold bg-purple-50 text-purple-700 ring-1 ring-inset ring-purple-600/20">
+                                                                                        Quinzaine #{m.cycle_number || 1}
+                                                                                    </span>
+                                                                                )}
+                                                                                {Number(m.days_absent || 0) > 0 && (
+                                                                                    <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-semibold bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20">
+                                                                                        ⚠️ {m.days_absent} j d'absence (-{((Number(m.days_absent) || 0) * (m.daily_rate || m.unit_price)).toLocaleString('fr-MA')} DH)
+                                                                                    </span>
+                                                                                )}
+                                                                                {m.status === 'completed' ? (
+                                                                                    <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                                                                                        ✓ Clôturé
+                                                                                    </span>
+                                                                                ) : m.is_recurring_15j ? (
+                                                                                    <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/20">
+                                                                                        En cours (cycle 15j)
+                                                                                    </span>
+                                                                                ) : null}
                                                                                 {m.payment_due_date && (() => {
                                                                                     const late = m.payment_due_date.slice(0, 10) < isoDay(new Date()) && (selectedWorker.total_earned - selectedWorker.paid_amount) > 0;
                                                                                     return (
-                                                                                        <span className={`ml-1.5 inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-medium ring-1 ring-inset ${late ? 'bg-red-50 text-red-700 ring-red-600/20' : 'bg-white text-slate-500 ring-slate-600/20'}`}>
+                                                                                        <span className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-medium ring-1 ring-inset ${late ? 'bg-red-50 text-red-700 ring-red-600/20' : 'bg-white text-slate-500 ring-slate-600/20'}`}>
                                                                                             {late ? 'Paiement en retard depuis le' : 'À payer le'} {frDay(m.payment_due_date)}
                                                                                         </span>
                                                                                     );
@@ -1762,14 +2015,47 @@ const Workers = () => {
                                                                         </p>
                                                                     </div>
                                                                 </div>
-                                                                <div className="text-right">
+                                                                <div className="flex flex-col items-end gap-2 shrink-0">
                                                                     <p className="text-lg font-semibold text-slate-900 tracking-tight">{m.total_amount.toLocaleString('fr-MA')} DH</p>
-                                                                    <button
-                                                                        onClick={() => handleDeleteMission(m.id)}
-                                                                        className="text-xs font-semibold text-rose-400 transition-opacity hover:text-rose-600"
-                                                                    >
-                                                                        Supprimer
-                                                                    </button>
+                                                                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleOpenAbsenceModal(m)}
+                                                                            className="px-2.5 py-1 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-xs font-semibold transition shadow-xs"
+                                                                            title="Pointer les jours d'absence"
+                                                                        >
+                                                                            Pointer Absence
+                                                                        </button>
+                                                                        {m.is_recurring_15j && m.status !== 'completed' && (
+                                                                            <>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => handleGenerateNextQuinzaine(selectedWorker.id, m.id)}
+                                                                                    disabled={isSubmitting}
+                                                                                    className="px-2.5 py-1 bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 rounded-lg text-xs font-semibold transition shadow-xs"
+                                                                                    title="Générer la période suivante de 15 jours"
+                                                                                >
+                                                                                    +15j Suivant
+                                                                                </button>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => handleFinishJob(m.id)}
+                                                                                    disabled={isSubmitting}
+                                                                                    className="px-2.5 py-1 bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100 rounded-lg text-xs font-semibold transition shadow-xs"
+                                                                                    title="Clôturer le travail pour cette tâche"
+                                                                                >
+                                                                                    Fin de travail
+                                                                                </button>
+                                                                            </>
+                                                                        )}
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleDeleteMission(m.id)}
+                                                                            className="px-2 py-1 text-xs font-semibold text-rose-400 hover:text-rose-600 transition"
+                                                                        >
+                                                                            Supprimer
+                                                                        </button>
+                                                                    </div>
                                                                 </div>
                                                             </div>
                                                         ))
@@ -2456,6 +2742,86 @@ const Workers = () => {
                                 }
                             }
                         `}</style>
+                    </div>
+                </div>
+            )}
+
+            {/* Absence Tracking Modal */}
+            {absenceModalMission && (
+                <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 duration-300 bg-slate-950/50 animate-fade-in">
+                    <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden ring-1 ring-slate-900/5 animate-dialog-in">
+                        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-rose-50/50">
+                            <div>
+                                <h3 className="font-semibold text-slate-800 text-sm">Pointer les Absences</h3>
+                                <p className="text-[11px] text-rose-600 font-medium">
+                                    {absenceModalMission.description || `Période du ${absenceModalMission.start_date}`}
+                                </p>
+                            </div>
+                            <button
+                                onClick={() => setAbsenceModalMission(null)}
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+                        <form onSubmit={handleSaveAbsence} className="p-6 space-y-4">
+                            <div>
+                                <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                                    Nombre de jours d'absence
+                                </label>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="0.5"
+                                    value={absenceInput}
+                                    onChange={(e) => setAbsenceInput(e.target.value)}
+                                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm font-semibold outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20"
+                                    autoFocus
+                                    placeholder="0"
+                                />
+                                <p className="mt-1 text-[11px] text-slate-400">
+                                    Chaque jour déduit {(absenceModalMission.daily_rate || absenceModalMission.unit_price).toLocaleString('fr-MA')} DH du total.
+                                </p>
+                            </div>
+
+                            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-1.5">
+                                <div className="flex justify-between text-slate-600">
+                                    <span>Jours prévus :</span>
+                                    <span className="font-semibold">{absenceModalMission.quantity} jours</span>
+                                </div>
+                                <div className="flex justify-between text-slate-600">
+                                    <span>Tarif journalier :</span>
+                                    <span className="font-semibold">{(absenceModalMission.daily_rate || absenceModalMission.unit_price).toLocaleString('fr-MA')} DH/j</span>
+                                </div>
+                                {Number(absenceInput || 0) > 0 && (
+                                    <div className="flex justify-between text-rose-600 font-semibold border-t pt-1">
+                                        <span>Déduction ({absenceInput} j) :</span>
+                                        <span>-{(Number(absenceInput || 0) * (absenceModalMission.daily_rate || absenceModalMission.unit_price)).toLocaleString('fr-MA')} DH</span>
+                                    </div>
+                                )}
+                                <div className="flex justify-between text-emerald-700 font-bold border-t pt-1 text-sm">
+                                    <span>Nouveau Net :</span>
+                                    <span>{(Math.max(0, absenceModalMission.quantity - Number(absenceInput || 0)) * (absenceModalMission.daily_rate || absenceModalMission.unit_price)).toLocaleString('fr-MA')} DH</span>
+                                </div>
+                            </div>
+
+                            <div className="flex gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setAbsenceModalMission(null)}
+                                    className="flex-1 py-2 text-xs font-semibold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 transition"
+                                >
+                                    Annuler
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={isSubmittingAbsence}
+                                    className="flex-[2] py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition shadow-sm flex items-center justify-center gap-1.5"
+                                >
+                                    {isSubmittingAbsence ? <Loader2 size={14} className="animate-spin" /> : 'Enregistrer le pointage'}
+                                </button>
+                            </div>
+                        </form>
                     </div>
                 </div>
             )}

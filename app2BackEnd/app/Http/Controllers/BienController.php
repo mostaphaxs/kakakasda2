@@ -13,9 +13,13 @@ class BienController extends Controller
     /**
      * Display a listing of all biens.
      */
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $biens = Bien::with(['terrain', 'clients', 'suiviFinition'])->latest()->get();
+        $query = Bien::with(['terrain', 'clients', 'suiviFinition'])->latest();
+        if ($request->filled('terrain_id')) {
+            $query->where('terrain_id', $request->terrain_id);
+        }
+        $biens = $query->get();
         return response()->json($biens);
     }
 

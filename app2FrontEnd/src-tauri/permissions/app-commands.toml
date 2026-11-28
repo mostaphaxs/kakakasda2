@@ -12,3 +12,18 @@ commands.allow = ["import_database"]
 identifier = "allow-export-database"
 description = "Allows invoking the export_database command"
 commands.allow = ["export_database"]
+
+[[permission]]
+identifier = "allow-get-database-path"
+description = "Allows invoking the get_database_path command"
+commands.allow = ["get_database_path"]
+
+[[permission]]
+identifier = "allow-get-network-info"
+description = "Allows invoking the get_network_info command"
+commands.allow = ["get_network_info"]
+
+[[permission]]
+identifier = "allow-set-network-access"
+description = "Allows invoking the set_network_access command"
+commands.allow = ["set_network_access"]
