@@ -24,9 +24,43 @@ export interface PreferenceSettings {
     text_scale: 'petit' | 'normal' | 'grand'; hide_amounts_default: boolean;
 }
 export interface AiSettings { gemini_key: string; model_text: string; model_vision: string }
+
+// ── Pages & modules (Paramètres → Pages): a company can switch off what it doesn't use ──
+export const MODULES = [
+    { key: 'taches', label: 'Tâches', group: 'Général', paths: ['/taches'] },
+    { key: 'dashboard', label: 'Dashboard', group: 'Général', paths: ['/dashboard'] },
+    { key: 'transactions', label: 'Historique', group: 'Général', paths: ['/transactions'] },
+    { key: 'notifications', label: 'Cloche de notifications', group: 'Général', paths: [] },
+    { key: 'assistant', label: 'Assistant IA', group: 'Général', paths: [] },
+    { key: 'terrains', label: 'Projets', group: 'Immobilier', paths: ['/terrains', '/add-terrain', '/edit-terrain', '/terrain-map'] },
+    { key: 'properties', label: 'Biens', group: 'Immobilier', paths: ['/properties', '/add-property', '/edit-property'] },
+    { key: 'disponibilites', label: 'Disponibilités', group: 'Immobilier', paths: ['/disponibilites'] },
+    { key: 'clients', label: 'Clients', group: 'Immobilier', paths: ['/clients', '/add-client'] },
+    { key: 'echeancier', label: 'Échéancier', group: 'Immobilier', paths: ['/echeancier'] },
+    { key: 'messages', label: 'Messages WhatsApp', group: 'Immobilier', paths: ['/messages'] },
+    { key: 'contentieux', label: 'Affaires Juridiques', group: 'Immobilier', paths: ['/contentieux'] },
+    { key: 'contractors', label: 'Construction', group: 'Chantier & Équipes', paths: ['/contractors'] },
+    { key: 'intervenants', label: 'Intervenants', group: 'Chantier & Équipes', paths: ['/intervenants'] },
+    { key: 'workers', label: 'Gestion Ouvriers', group: 'Chantier & Équipes', paths: ['/workers'] },
+    { key: 'salaries', label: 'Gestion Salariés', group: 'Chantier & Équipes', paths: ['/salaries'] },
+    { key: 'travaux', label: 'Travaux Généraux', group: 'Chantier & Équipes', paths: ['/travaux', '/add-travaux'] },
+    { key: 'articles', label: 'Catalogue Articles', group: 'Achats & Stock', paths: ['/articles', '/add-article'] },
+    { key: 'suppliers', label: 'Fournisseurs', group: 'Achats & Stock', paths: ['/suppliers', '/add-supplier'] },
+    { key: 'achats', label: 'Achats / Entrées', group: 'Achats & Stock', paths: ['/achats', '/add-achat'] },
+    { key: 'stock_exit', label: 'Sortie Stock', group: 'Achats & Stock', paths: ['/add-stock-exit'] },
+    { key: 'stock', label: 'Inventaire Stock', group: 'Achats & Stock', paths: ['/stock'] },
+    { key: 'cheques', label: 'Chèques clients', group: 'Finance', paths: ['/cheques'] },
+    { key: 'rentabilite', label: 'Rentabilité', group: 'Finance', paths: ['/rentabilite'] },
+    { key: 'charges', label: 'Charges', group: 'Finance', paths: ['/charges'] },
+    { key: 'services_tiers', label: 'Sociétés Services', group: 'Finance', paths: ['/services-tiers'] },
+    { key: 'factures', label: 'Factures', group: 'Finance', paths: ['/factures', '/factures-list'] },
+] as const;
+export type ModuleKey = typeof MODULES[number]['key'];
+export type ModuleSettings = Record<ModuleKey, boolean>;
+
 export interface AppSettings {
     company: CompanySettings; preferences: PreferenceSettings; documents: DocumentSettings;
-    notifications: NotificationSettings; ai: AiSettings;
+    notifications: NotificationSettings; ai: AiSettings; modules: ModuleSettings;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -46,6 +80,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     },
     preferences: { owner_name: 'M. Aziz', signing_city: 'Casablanca', whatsapp_lang: 'fr', text_scale: 'normal', hide_amounts_default: true },
     ai: { gemini_key: '', model_text: '', model_vision: '' },
+    modules: Object.fromEntries(MODULES.map(m => [m.key, true])) as ModuleSettings,
 };
 
 const CACHE_KEY = 'app-settings';
@@ -66,6 +101,7 @@ function merge(s: Partial<AppSettings>): AppSettings {
         documents: section(DEFAULT_SETTINGS.documents, s.documents),
         notifications: section(DEFAULT_SETTINGS.notifications, s.notifications),
         ai: section(DEFAULT_SETTINGS.ai, s.ai),
+        modules: section(DEFAULT_SETTINGS.modules, s.modules),
     };
 }
 
@@ -81,6 +117,16 @@ let current: AppSettings = readCache();
 
 /** Latest known settings (synchronous; safe anywhere). */
 export const getAppSettings = () => current;
+
+/** Is this feature switched on in Paramètres → Pages? */
+export const isModuleEnabled = (key: ModuleKey, s = current) => s.modules[key] !== false;
+
+/** False when the page at `path` belongs to a module that was switched off. */
+export function isPathEnabled(path: string, s = current) {
+    const clean = path.split('?')[0];
+    const m = MODULES.find(mod => mod.paths.some(p => clean === p || clean.startsWith(p + '/')));
+    return !m || isModuleEnabled(m.key, s);
+}
 
 export function setAppSettings(s: AppSettings) {
     current = merge(s);

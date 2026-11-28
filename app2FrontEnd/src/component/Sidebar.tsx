@@ -15,6 +15,7 @@ import { openPalette } from './common/CommandPalette';
 import { parseDate } from '../lib/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useActiveProject, setActiveProject } from '../lib/activeProject';
+import { useAppSettings, isPathEnabled } from '../lib/appSettings';
 
 interface NavItem {
     icon: React.ComponentType<{ size?: number; className?: string }>;
@@ -42,6 +43,8 @@ const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen }) => {
     const navigate = useNavigate();
     const location = useLocation();
     const token = localStorage.getItem('token');
+
+    const { settings } = useAppSettings();
 
     // Projet actif — every page with a project filter follows this choice
     const activeProject = useActiveProject();
@@ -403,7 +406,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, setIsMobileOpen }) => {
                                     ? gi > 0 && <div className="mx-3 mb-3 border-t border-white/[0.06]" />
                                     : <p className="px-3 mb-1.5 text-[8.8px] font-semibold text-slate-500 uppercase tracking-[0.12em]">{group.title}</p>}
                                 <div className="space-y-0.5">
-                                    {group.items.map(item => (
+                                    {group.items.filter(item => isPathEnabled(item.path, settings)).map(item => (
                                         <NavButton key={item.path} item={item} active={location.pathname === item.path} />
                                     ))}
                                 </div>

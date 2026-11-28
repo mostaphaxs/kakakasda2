@@ -9,16 +9,17 @@ import { Settings2, Loader2, Upload, Trash2, Eye, EyeOff, Database, Download, Ch
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { apiFetch } from '../lib/api';
-import { useAppSettings, setAppSettings, logoUrl, stampUrl, type AppSettings } from '../lib/appSettings';
+import { useAppSettings, setAppSettings, logoUrl, stampUrl, MODULES, type AppSettings } from '../lib/appSettings';
 import { useQuery } from '@tanstack/react-query';
 import { testAiConnection } from '../lib/gemini';
 import ConfigPrixBiens from './ConfigPrixBiens';
 import { confirmDialog } from './common/ConfirmDialog';
 
-type Tab = 'prix' | 'societe' | 'documents' | 'notifications' | 'preferences' | 'ia' | 'donnees' | 'apropos';
+type Tab = 'prix' | 'societe' | 'pages' | 'documents' | 'notifications' | 'preferences' | 'ia' | 'donnees' | 'apropos';
 const TABS: { key: Tab; label: string }[] = [
     { key: 'societe', label: 'Société' },
     { key: 'prix', label: 'Prix' },
+    { key: 'pages', label: 'Pages' },
     { key: 'documents', label: 'Documents' },
     { key: 'notifications', label: 'Notifications' },
     { key: 'preferences', label: 'Préférences' },
@@ -81,6 +82,7 @@ export default function Parametres() {
                 <>
                     {tab === 'societe' && <CompanyTab initial={settings} />}
                     {tab === 'prix' && <ConfigPrixBiens embedded />}
+                    {tab === 'pages' && <PagesTab initial={settings} />}
                     {tab === 'documents' && <DocumentsTab initial={settings} />}
                     {tab === 'notifications' && <NotificationsTab initial={settings} />}
                     {tab === 'preferences' && <PreferencesTab initial={settings} />}
@@ -366,6 +368,111 @@ function AiTab({ initial }: { initial: AppSettings }) {
     );
 }
 
+// ── Pages ─────────────────────────────────────────────────────────────────────
+function PagesTab({ initial }: { initial: AppSettings }) {
+    const [m, setM] = useState(initial.modules);
+    const { saving, saveSection } = useSaveSection();
+    const dirty = JSON.stringify(m) !== JSON.stringify(initial.modules);
+    const groups = [...new Set(MODULES.map(x => x.group))];
+    return (
+        <div className="space-y-5">
+            <p className="text-sm text-slate-500 px-1">Décochez ce que la société n'utilise pas : la page disparaît du menu, de la recherche et des raccourcis. Les données sont conservées et la page revient dès qu'elle est réactivée.</p>
+            {groups.map(g => {
+                const items = MODULES.filter(x => x.group === g);
+                const allOn = items.every(x => m[x.key]);
+                return (
+                    <Section key={g} title={g} desc={`${items.filter(x => m[x.key]).length} / ${items.length} activés`}>
+                        <div className="flex justify-end -mt-2 mb-1">
+                            <button type="button" onClick={() => setM({ ...m, ...Object.fromEntries(items.map(x => [x.key, !allOn])) })}
+                                className="text-xs font-medium text-slate-500 hover:text-slate-900">
+                                {allOn ? 'Tout masquer' : 'Tout afficher'}
+                            </button>
+                        </div>
+                        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-8">
+                            {items.map(x => (
+                                <li key={x.key} className="border-b border-slate-100">
+                                    <label className="flex items-center justify-between gap-3 py-2.5 cursor-pointer">
+                                        <span className={`text-sm font-medium ${m[x.key] ? 'text-slate-800' : 'text-slate-400'}`}>{x.label}</span>
+                                        <input type="checkbox" role="switch" checked={m[x.key]} onChange={e => setM({ ...m, [x.key]: e.target.checked })}
+                                            className="peer sr-only" />
+                                        <span className="relative w-9 h-5 flex-shrink-0 rounded-full bg-slate-200 transition-colors peer-checked:bg-slate-900 peer-focus-visible:ring-2 peer-focus-visible:ring-brand-500/40 after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4" />
+                                    </label>
+                                </li>
+                            ))}
+                        </ul>
+                    </Section>
+                );
+            })}
+            <SaveBar saving={saving} dirty={dirty} onSave={() => saveSection({ modules: m }, 'Pages enregistrées')} />
+        </div>
+    );
+}
+
+// ── Accès réseau ──────────────────────────────────────────────────────────────
+function NetworkSection() {
+    const [info, setInfo] = useState<{ wanted: boolean; active: boolean; ip: string | null; port: number } | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const load = () => invoke<typeof info>('get_network_info').then(i => { setInfo(i); setError(null); }).catch(e => { setInfo(null); setError(String(e?.message ?? e)); });
+    useEffect(() => { load(); }, []);
+    if (error) return (
+        <Section title="Accès réseau" desc="Utiliser l'application depuis un téléphone ou un autre PC du bureau, dans un navigateur.">
+            <p className="text-sm text-slate-600">L'accès réseau n'est pas disponible dans cette installation de l'application.</p>
+            <code className="mt-2 block px-3 py-2 rounded-lg bg-slate-50 ring-1 ring-inset ring-slate-200 text-xs text-slate-700 break-all">{error}</code>
+        </Section>
+    );
+    if (!info) return null;
+
+    const toggle = async (enabled: boolean) => {
+        try {
+            await invoke('set_network_access', { enabled });
+            await load();
+            toast.success(enabled ? "Accès réseau activé — redémarrez l'application" : "Accès réseau désactivé — redémarrez l'application", { duration: 6000 });
+        } catch (e: any) { toast.error(String(e)); }
+    };
+    const url = info.ip ? `http://${info.ip}:${info.port}` : null;
+    const copy = (t: string) => navigator.clipboard?.writeText(t).then(() => toast.success('Copié'), () => { /* ignore */ });
+    const firewall = `netsh advfirewall firewall add rule name="Gestion immobiliere" dir=in action=allow protocol=TCP localport=${info.port} profile=private`;
+
+    return (
+        <Section title="Accès réseau" desc="Utilisez l'application depuis un téléphone ou un autre PC du bureau, dans un navigateur, avec les mêmes données. Ce poste doit rester allumé avec l'application ouverte.">
+            <div className="space-y-4">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-sm font-medium text-slate-800">Autoriser les autres appareils du réseau</span>
+                    <input type="checkbox" role="switch" checked={info.wanted} onChange={e => toggle(e.target.checked)} className="peer sr-only" />
+                    <span className="relative w-9 h-5 flex-shrink-0 rounded-full bg-slate-200 transition-colors peer-checked:bg-slate-900 after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4" />
+                </label>
+                {info.wanted !== info.active && (
+                    <p className="text-xs text-amber-700">Redémarrez l'application pour appliquer ce changement.</p>
+                )}
+                {info.active && (
+                    url ? (
+                        <div className="space-y-3">
+                            {[['Application', url], ['Portail client', `${url}/#/portal/login`]].map(([label, link]) => (
+                                <div key={label}>
+                                    <p className="text-xs text-slate-500 mb-1">{label}</p>
+                                    <div className="flex items-center gap-2">
+                                        <code className="flex-1 px-3 py-2 rounded-lg bg-slate-50 ring-1 ring-inset ring-slate-200 text-xs text-slate-700 break-all">{link}</code>
+                                        <button type="button" onClick={() => copy(link)} className="text-xs font-medium text-slate-500 hover:text-slate-900">Copier</button>
+                                    </div>
+                                </div>
+                            ))}
+                            <div>
+                                <p className="text-xs text-slate-500 mb-1">Si la page ne s'ouvre pas sur le téléphone : pare-feu Windows (invite de commandes en administrateur)</p>
+                                <div className="flex items-center gap-2">
+                                    <code className="flex-1 px-3 py-2 rounded-lg bg-slate-50 ring-1 ring-inset ring-slate-200 text-[11px] text-slate-700 break-all">{firewall}</code>
+                                    <button type="button" onClick={() => copy(firewall)} className="text-xs font-medium text-slate-500 hover:text-slate-900">Copier</button>
+                                </div>
+                            </div>
+                        </div>
+                    ) : (
+                        <p className="text-xs text-slate-500">Ce poste n'est connecté à aucun réseau : adresse indisponible.</p>
+                    )
+                )}
+            </div>
+        </Section>
+    );
+}
+
 // ── Données ───────────────────────────────────────────────────────────────────
 function DataTab() {
     const [path, setPath] = useState('');
@@ -397,6 +504,16 @@ function DataTab() {
 
     return (
         <div className="space-y-5">
+            {isDesktop ? <NetworkSection /> : (
+                <Section title="Accès réseau" desc="Utiliser l'application depuis un téléphone ou un autre PC du bureau, dans un navigateur.">
+                    <p className="text-sm text-slate-600">
+                        Vous utilisez l'application dans un navigateur. L'accès réseau s'active ou se désactive uniquement depuis
+                        l'application de bureau installée sur le poste principal : Paramètres → Données → Accès réseau.
+                    </p>
+                    <p className="mt-3 text-xs text-slate-500">Adresse utilisée actuellement</p>
+                    <code className="mt-1 block px-3 py-2 rounded-lg bg-slate-50 ring-1 ring-inset ring-slate-200 text-xs text-slate-700 break-all">{window.location.origin}</code>
+                </Section>
+            )}
             <Section title="Sauvegarde" desc="Exportez une copie complète de vos données (clients, paiements, projets…). Gardez-la sur une clé USB ou dans le cloud.">
                 <div className="space-y-3">
                     <p className="text-xs text-slate-500">Emplacement actuel</p>
