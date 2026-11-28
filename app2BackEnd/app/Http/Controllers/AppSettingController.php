@@ -75,6 +75,18 @@ class AppSettingController extends Controller
                 'model_text' => '',
                 'model_vision' => '',
             ],
+            'modules' => [
+                'taches' => true, 'dashboard' => true, 'transactions' => true,
+                'notifications' => true, 'assistant' => true,
+                'terrains' => true, 'properties' => true, 'disponibilites' => true,
+                'clients' => true, 'echeancier' => true, 'messages' => true, 'contentieux' => true,
+                'contractors' => true, 'intervenants' => true, 'workers' => true,
+                'salaries' => true, 'travaux' => true,
+                'articles' => true, 'suppliers' => true, 'achats' => true,
+                'stock_exit' => true, 'stock' => true,
+                'cheques' => true, 'rentabilite' => true, 'charges' => true,
+                'services_tiers' => true, 'factures' => true,
+            ],
         ];
     }
 
@@ -130,11 +142,13 @@ class AppSettingController extends Controller
             'ai.gemini_key' => 'sometimes|nullable|string|max:200',
             'ai.model_text' => 'sometimes|nullable|string|max:80',
             'ai.model_vision' => 'sometimes|nullable|string|max:80',
+            'modules' => 'sometimes|array',
+            'modules.*' => 'sometimes|boolean',
         ]);
 
         $settings = $this->load();
         $defaults = self::defaults();
-        foreach (['company', 'preferences', 'documents', 'notifications', 'ai'] as $section) {
+        foreach (['company', 'preferences', 'documents', 'notifications', 'ai', 'modules'] as $section) {
             if (!isset($v[$section])) continue;
             // only known keys are stored; image paths are managed by the upload endpoints
             foreach ($v[$section] as $key => $value) {
