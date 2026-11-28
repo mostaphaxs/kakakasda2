@@ -27,6 +27,7 @@ class payments extends Model
         'cheque_cashed_at',
         'cheque_rejected_at',
         'cheque_reject_reason',
+        'recu_par',
     ];
 
     protected $casts = [

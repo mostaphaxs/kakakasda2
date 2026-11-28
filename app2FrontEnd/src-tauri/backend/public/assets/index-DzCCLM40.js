@@ -1,0 +1,1 @@
+import{a8 as a}from"./index-nJSvDO39.js";async function f(e={}){return typeof e=="object"&&Object.freeze(e),await a("plugin:dialog|open",{options:e})}async function n(e={}){return typeof e=="object"&&Object.freeze(e),await a("plugin:dialog|save",{options:e})}export{f as o,n as s};

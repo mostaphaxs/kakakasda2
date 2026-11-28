@@ -31,8 +31,8 @@ class ClientController extends Controller
             'bien_id'          => 'nullable|integer|exists:biens,id',
             'nom'              => 'required|string|max:100',
             'prenom'           => 'required|string|max:100',
-            'cin'              => 'required|string|max:20',
-            'tel'              => 'required|string|max:20',
+            'cin'              => 'nullable|string|max:20',
+            'tel'              => 'nullable|string|max:20',
             'tel_2'            => 'nullable|string|max:20',
             'email'            => 'nullable|email|max:100',
             'adresse'          => 'nullable|string|max:255',
@@ -42,6 +42,10 @@ class ClientController extends Controller
             'statut_choix'     => 'nullable|string|in:SANS_CHOIX,CHOIX_FAIT,CONTRAT_SIGNE',
             'scan_contrat'     => 'nullable|file|mimes:pdf,jpeg,png,jpg|max:5120',
             'observation'      => 'nullable|string',
+            'sous_statut'      => 'nullable|string|max:50',
+            'numero_decision'  => 'nullable|string|max:100',
+            'type_client'      => 'nullable|string|in:Nouveau,Ancien',
+            'date_adhesion'    => 'nullable|date',
         ]);
 
 
@@ -83,8 +87,8 @@ class ClientController extends Controller
             'bien_id'          => 'nullable|integer|exists:biens,id',
             'nom'              => 'required|string|max:100',
             'prenom'           => 'required|string|max:100',
-            'cin'              => 'required|string|max:20',
-            'tel'              => 'required|string|max:20',
+            'cin'              => 'nullable|string|max:20',
+            'tel'              => 'nullable|string|max:20',
             'tel_2'            => 'nullable|string|max:20',
             'email'            => 'nullable|email|max:100',
             'adresse'          => 'nullable|string|max:255',
@@ -94,7 +98,11 @@ class ClientController extends Controller
             'statut_choix'     => 'nullable|string|in:SANS_CHOIX,CHOIX_FAIT,CONTRAT_SIGNE',
             'scan_contrat'     => 'nullable|file|mimes:pdf,jpeg,png,jpg|max:5120',
             'observation'      => 'nullable|string',
-            'statut'           => 'nullable|string|in:Actif,Annulé',
+            'statut'           => 'nullable|string|in:Actif,Annulé,Inactif,Juridique',
+            'sous_statut'      => 'nullable|string|max:50',
+            'numero_decision'  => 'nullable|string|max:100',
+            'type_client'      => 'nullable|string|in:Nouveau,Ancien',
+            'date_adhesion'    => 'nullable|date',
         ]);
 
         if ($request->hasFile('scan_contrat')) {
@@ -111,7 +119,8 @@ class ClientController extends Controller
 
             $client->update($validated);
             
-            if ($newStatus === 'Annulé' && $oldStatus !== 'Annulé') {
+            // Only Annulé and Inactif free the bien — Juridique keeps it (the case is about that bien)
+            if (in_array($newStatus, ['Annulé', 'Inactif']) && !in_array($oldStatus, ['Annulé', 'Inactif'])) {
                 $client->biens()->detach();
                 if (!empty($oldBienIds)) {
                     Bien::whereIn('id', $oldBienIds)->update(['statut' => 'Libre']);
@@ -125,10 +134,10 @@ class ClientController extends Controller
                     Bien::whereIn('id', $removed)->update(['statut' => 'Libre']);
                 }
 
-                // Reserve new one IF client is Actif
-                if ($newBienId && $newStatus === 'Actif') {
+                // Reserve bien for Actif and Juridique clients
+                if ($newBienId && in_array($newStatus, ['Actif', 'Juridique'])) {
                     Bien::where('id', $newBienId)->update(['statut' => 'Reserve']);
-                    
+
                     // Retroactively associate any unassociated payments
                     $client->payments()
                         ->whereNull('bien_id')
@@ -172,15 +181,48 @@ class ClientController extends Controller
     public function cancel(Request $request, Client $client): JsonResponse
     {
         $validated = $request->validate([
-            'refund_amount' => 'nullable|numeric|min:0',
-            'notes'         => 'nullable|string',
+            'refund_amount'    => 'nullable|numeric|min:0',
+            'penalty_amount'   => 'nullable|numeric|min:0',
+            'other_deductions' => 'nullable|numeric|min:0',
+            'reste'            => 'nullable|numeric',
+            'notes'            => 'nullable|string',
         ]);
 
         return DB::transaction(function () use ($validated, $client) {
-            // 1. Update status and save motif to observation
+            $totalPaid = (float)$client->payments()->sum('amount');
+            $refund = (float)($validated['refund_amount'] ?? 0);
+            $penalty = (float)($validated['penalty_amount'] ?? 0);
+            $other = (float)($validated['other_deductions'] ?? 0);
+            $reste = isset($validated['reste']) ? (float)$validated['reste'] : max(0, $totalPaid - $refund);
+            $notesUser = trim($validated['notes'] ?? '');
+
+            // Build clear cancellation audit summary
+            $summaryLines = ["=== ANNULATION CONTRAT ==="];
+            $summaryLines[] = "• Total versé : " . number_format($totalPaid, 2, ',', ' ') . " DH";
+            if ($penalty > 0) {
+                $pct = $totalPaid > 0 ? round(($penalty / $totalPaid) * 100, 1) : 0;
+                $summaryLines[] = "• Pénalité ({$pct}%) : " . number_format($penalty, 2, ',', ' ') . " DH";
+            }
+            if ($other > 0) {
+                $summaryLines[] = "• Autres déductions : " . number_format($other, 2, ',', ' ') . " DH";
+            }
+            $summaryLines[] = "• Montant remboursé : " . number_format($refund, 2, ',', ' ') . " DH";
+            $summaryLines[] = "• Reste retenu : " . number_format($reste, 2, ',', ' ') . " DH";
+            if ($notesUser !== '') {
+                $summaryLines[] = "• Motif / Notes : " . $notesUser;
+            }
+            $summaryLines[] = "Date : " . now()->format('d/m/Y H:i');
+            $cancelSummary = implode("\n", $summaryLines);
+
+            // 1. Update status and save motif to observation (clean older cancellation logs to avoid clutter)
+            $cleanObservation = trim(preg_replace('/=== ANNULATION CONTRAT ===[\s\S]*?(?=(=== ANNULATION CONTRAT ===|$))/', '', $client->observation ?? ''));
+            $newObservation = $cleanObservation !== ''
+                ? ($cleanObservation . "\n\n" . $cancelSummary)
+                : $cancelSummary;
+
             $client->update([
                 'statut' => 'Annulé',
-                'observation' => $validated['notes'] ?? $client->observation
+                'observation' => $newObservation,
             ]);
 
             // 2. Free and detach associated biens
@@ -191,19 +233,19 @@ class ClientController extends Controller
             }
 
             // 3. Handle refund if provided
-            if (!empty($validated['refund_amount'])) {
+            if ($refund > 0) {
                 $lastPayment = $client->payments()->latest()->first();
                 if ($lastPayment) {
                     $lastPayment->update([
-                        'refund_amount' => $validated['refund_amount'],
-                        'notes' => ($lastPayment->notes ? $lastPayment->notes . "\n" : "") . "REFUND ON CANCELLATION: " . ($validated['notes'] ?? '')
+                        'refund_amount' => $refund,
+                        'notes' => trim(($lastPayment->notes ? $lastPayment->notes . "\n" : "") . "REMBOURSEMENT SUR ANNULATION : " . number_format($refund, 2, ',', ' ') . " DH" . ($notesUser ? " ({$notesUser})" : ""))
                     ]);
                 }
             }
 
             return response()->json([
                 'message' => 'Contrat annulé avec succès.',
-                'client'  => $client->fresh('biens'),
+                'client'  => $client->fresh(['biens', 'payments']),
             ]);
         });
     }

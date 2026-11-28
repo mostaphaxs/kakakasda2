@@ -24,6 +24,10 @@ class Client extends Model
         'observation',
         'statut',
         'statut_choix',
+        'sous_statut',
+        'numero_decision',
+        'type_client',
+        'date_adhesion',
     ];
 
 
@@ -31,6 +35,7 @@ class Client extends Model
     protected $casts = [
         'scanned_docs' => 'array',
         'date_reservation' => 'date',
+        'date_adhesion' => 'date',
         'statut' => 'string',
     ];
 

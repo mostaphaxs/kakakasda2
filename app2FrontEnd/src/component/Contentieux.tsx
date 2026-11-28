@@ -1,7 +1,8 @@
 import { useState, useMemo, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
     Scale, Gavel, FileText, Search, Plus, X,
-    Users, WalletCards, Phone, MapPin, Loader2, Info, Edit, Trash2, Eye
+    Users, WalletCards, Phone, MapPin, Loader2, Info, Edit, Trash2, Eye, ExternalLink, FolderOpen
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiFetch, STORAGE_BASE } from '../lib/api';
@@ -65,8 +66,29 @@ const initialFormState: Partial<LegalCase> = {
     commissaireScanFile: null
 };
 
+interface JuridiqueClient {
+    id: number;
+    nom: string;
+    prenom: string;
+    tel?: string;
+    cin?: string;
+    adresse?: string;
+    observation?: string;
+    statut?: string;
+    sous_statut?: string;
+    numero_decision?: string;
+    date_adhesion?: string;
+    payments?: { id: number; amount: string | number; status: string; refund_amount?: string | number; payment_date?: string; type?: string; method?: string; reference_no?: string }[];
+    biens?: { id: number; type_bien?: string; nom?: string; num_appartement?: string; prix_global_finition: number; prix_global_non_finition: number }[];
+    avec_finition?: boolean;
+    balance?: number;
+    scanned_docs?: { name: string; path: string; size?: number; created_at?: string }[];
+}
+
 const Contentieux = () => {
+    const navigate = useNavigate();
     const [cases, setCases] = useState<LegalCase[]>([]);
+    const [juridiqueClients, setJuridiqueClients] = useState<JuridiqueClient[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [searchTerm, setSearchTerm] = usePersistedState('Contentieux.searchTerm', '');
     useUrlSearch(setSearchTerm);
@@ -77,11 +99,24 @@ const Contentieux = () => {
     const [formData, setFormData] = useState<Partial<LegalCase>>(initialFormState);
     const [pendingDocs, setPendingDocs] = useState<PendingCaseDoc[]>([]); // documents of a case not created yet
 
+    // Juridique client modals
+    const [scanClient, setScanClient] = useState<JuridiqueClient | null>(null);
+    const [scanFile, setScanFile] = useState<File | null>(null);
+    const [scanTitle, setScanTitle] = useState('');
+    const [scanUploading, setScanUploading] = useState(false);
+
     const fetchCases = async () => {
         setIsLoading(true);
         try {
-            const data = await apiFetch('/contentieux');
-            setCases(Array.isArray(data) ? data : []);
+            const [casesData, clientsData] = await Promise.all([
+                apiFetch('/contentieux'),
+                apiFetch<JuridiqueClient[]>('/clients'),
+            ]);
+            setCases(Array.isArray(casesData) ? casesData : []);
+            const juridiques = Array.isArray(clientsData)
+                ? clientsData.filter((c: JuridiqueClient) => c.statut === 'Juridique')
+                : [];
+            setJuridiqueClients(juridiques);
         } catch (error) {
             console.error("Failed to fetch contentieux", error);
             if (cases.length > 0) {
@@ -97,13 +132,33 @@ const Contentieux = () => {
         fetchCases();
     }, []);
 
+    const handleScanUpload = async () => {
+        if (!scanClient || !scanFile) return;
+        setScanUploading(true);
+        try {
+            const fd = new FormData();
+            fd.append('document', scanFile);
+            fd.append('title', scanTitle.trim() || scanFile.name);
+            const result = await apiFetch(`/clients/${scanClient.id}/documents`, { method: 'POST', body: fd });
+            setJuridiqueClients(prev => prev.map(c => c.id === scanClient.id ? { ...c, scanned_docs: result.client?.scanned_docs ?? c.scanned_docs } : c));
+            setScanFile(null);
+            setScanTitle('');
+            setScanClient(null);
+            toast.success('Document ajouté avec succès.');
+        } catch {
+            toast.error('Erreur lors de l\'upload du document.');
+        } finally {
+            setScanUploading(false);
+        }
+    };
+
     const filteredCases = useMemo(() => {
         return cases.filter(c => {
             const matchesSearch =
-                c.fileNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                c.plaintiff.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                c.defendant.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                c.lawyerName.toLowerCase().includes(searchTerm.toLowerCase());
+                c.fileNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                c.plaintiff?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                c.defendant?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                c.lawyerName?.toLowerCase().includes(searchTerm.toLowerCase());
             return matchesSearch;
         });
     }, [cases, searchTerm]);
@@ -113,9 +168,12 @@ const Contentieux = () => {
         const totalLawyerFees = cases.reduce((acc, c) => acc + (Number(c.lawyerFees) || 0), 0);
         const totalJudicialFees = cases.reduce((acc, c) => acc + (Number(c.judicialFees) || 0), 0);
         const totalCommissaireFees = cases.reduce((acc, c) => acc + (Number(c.commissaire_fees) || 0), 0);
+        const juridiqueEncaissements = juridiqueClients.reduce((acc, c) =>
+            acc + (c.payments || []).filter(p => p.status !== 'Cancelled').reduce((s, p) => s + parseFloat(String(p.amount)) - parseFloat(String(p.refund_amount || 0)), 0)
+        , 0);
 
-        return { totalCases, totalLawyerFees, totalJudicialFees, totalCommissaireFees };
-    }, [cases]);
+        return { totalCases, totalLawyerFees, totalJudicialFees, totalCommissaireFees, juridiqueEncaissements };
+    }, [cases, juridiqueClients]);
 
     const handleSave = async () => {
         if (!formData.fileNumber || !formData.plaintiff || !formData.defendant) {
@@ -252,12 +310,16 @@ const Contentieux = () => {
             </div>
 
             {/* Stats */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                     <p className="text-xs font-semibold text-slate-400 mb-1">Total Dossiers</p>
-                    <h2 className="text-2xl font-bold text-slate-800">
-                        {stats.totalCases}
-                    </h2>
+                    <h2 className="text-2xl font-bold text-slate-800">{stats.totalCases}</h2>
+                    <p className="text-xs text-slate-400 mt-1">{juridiqueClients.length} client{juridiqueClients.length !== 1 ? 's' : ''} concerné{juridiqueClients.length !== 1 ? 's' : ''}</p>
+                </div>
+                <div className="bg-white p-5 rounded-xl border border-amber-100 shadow-sm">
+                    <p className="text-xs font-semibold text-amber-500 mb-1">Versements Juridiques</p>
+                    <h2 className="text-2xl font-bold text-amber-700">{formatCurrency(stats.juridiqueEncaissements)}</h2>
+                    <p className="text-xs text-amber-400 mt-1">Non comptés dans les stats globales</p>
                 </div>
                 <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                     <p className="text-xs font-semibold text-slate-400 mb-1">Honoraires avocats</p>
@@ -274,6 +336,112 @@ const Contentieux = () => {
                     </h2>
                 </div>
             </div>
+
+            {/* Clients Juridiques Section */}
+            {juridiqueClients.length > 0 && (
+                <div className="bg-white rounded-xl border border-amber-200 shadow-sm overflow-hidden">
+                    <div className="px-5 py-3 bg-amber-50 border-b border-amber-100 flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                            <span className="text-base">⚖️</span>
+                            <h3 className="text-sm font-bold text-amber-900">Clients avec Décision Judiciaire</h3>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-100 text-amber-800">{juridiqueClients.length}</span>
+                        </div>
+                        <button
+                            onClick={() => navigate('/clients?statut=juridique')}
+                            className="flex items-center gap-1 text-xs text-amber-700 hover:text-amber-900 font-medium transition"
+                        >
+                            <ExternalLink size={12} />
+                            Voir dans Clients
+                        </button>
+                    </div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-sm text-left">
+                            <thead>
+                                <tr className="border-b border-slate-100">
+                                    <th className="px-4 py-2.5 text-xs font-medium text-slate-500">Client</th>
+                                    <th className="px-4 py-2.5 text-xs font-medium text-slate-500">N° Décision</th>
+                                    <th className="px-4 py-2.5 text-xs font-medium text-slate-500">Sous-statut</th>
+                                    <th className="px-4 py-2.5 text-xs font-medium text-slate-500 text-right">Total Versé</th>
+                                    <th className="px-4 py-2.5 text-xs font-medium text-slate-500 text-right">Reste</th>
+                                    <th className="px-4 py-2.5 text-xs font-medium text-slate-500"></th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-50">
+                                {juridiqueClients.map(c => {
+                                    const totalPaid = (c.payments || [])
+                                        .filter(p => p.status !== 'Cancelled')
+                                        .reduce((sum, p) => sum + parseFloat(String(p.amount)) - parseFloat(String(p.refund_amount || 0)), 0);
+                                    const totalPrice = (c.biens || [])
+                                        .reduce((sum, b) => sum + (c.avec_finition ? b.prix_global_finition : b.prix_global_non_finition), 0);
+                                    const reste = Math.max(0, totalPrice - totalPaid);
+                                    return (
+                                        <tr key={c.id} className="hover:bg-amber-50/30 transition-colors">
+                                            <td className="px-4 py-3">
+                                                <div className="font-semibold text-slate-800">{c.nom} {c.prenom}</div>
+                                                <div className="text-xs text-slate-400">{c.tel || <span className="text-red-400">Tél. manquant</span>} {c.cin ? `· ${c.cin}` : ''}</div>
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                {c.numero_decision ? (() => {
+                                                    const stripped = c.numero_decision!.replace(/^#/, '');
+                                                    const matchedCase = cases.find(cs => cs.fileNumber === stripped || cs.fileNumber === c.numero_decision);
+                                                    return matchedCase ? (
+                                                        <button
+                                                            onClick={() => { setSelectedCase(matchedCase); setIsViewModalOpen(true); }}
+                                                            className="inline-flex items-center gap-1 font-semibold text-amber-700 hover:text-amber-900 hover:underline transition"
+                                                            title="Ouvrir le dossier juridique"
+                                                        >
+                                                            #{c.numero_decision}
+                                                            <ExternalLink size={10} className="opacity-60" />
+                                                        </button>
+                                                    ) : (
+                                                        <span className="font-semibold text-amber-700">#{c.numero_decision}</span>
+                                                    );
+                                                })() : <span className="text-slate-300 text-xs">—</span>}
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                {c.sous_statut
+                                                    ? <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-600">{c.sous_statut}</span>
+                                                    : <span className="text-slate-300 text-xs">—</span>}
+                                            </td>
+                                            <td className="px-4 py-3 text-right font-semibold text-emerald-600">
+                                                {formatCurrency(totalPaid)}
+                                            </td>
+                                            <td className="px-4 py-3 text-right font-semibold text-rose-500">
+                                                {totalPrice > 0 ? (reste > 0 ? formatCurrency(reste) : <span className="text-emerald-600 text-xs">Soldé</span>) : '—'}
+                                            </td>
+                                            <td className="px-4 py-3 text-right">
+                                                <div className="inline-flex items-center gap-1">
+                                                    <button
+                                                        onClick={() => {
+                                                            const stripped = (c.numero_decision ?? '').replace(/^#/, '');
+                                                            const matched = cases.find(cs => cs.fileNumber === stripped || cs.fileNumber === c.numero_decision);
+                                                            if (matched) openViewModal(matched);
+                                                            else toast('Aucun dossier contentieux lié à ce client.', { icon: 'ℹ️' });
+                                                        }}
+                                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition"
+                                                        title="Voir le dossier juridique"
+                                                    >
+                                                        <Eye size={12} />
+                                                        Dossier
+                                                    </button>
+                                                    <button
+                                                        onClick={() => { setScanClient(c); setScanFile(null); setScanTitle(''); }}
+                                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-amber-600 hover:text-amber-900 hover:bg-amber-50 transition"
+                                                        title="Ajouter un document scanné"
+                                                    >
+                                                        <FolderOpen size={12} />
+                                                        Scan
+                                                    </button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
 
             {/* Filters Bar */}
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row gap-4 items-center">
@@ -889,6 +1057,59 @@ const Contentieux = () => {
                                 className="px-4 py-2.5 rounded-lg font-medium text-white transition-colors shadow-sm text-sm bg-slate-900 hover:bg-slate-800"
                             >
                                 {formData.id ? 'Modifier' : 'Enregistrer'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Scan / Upload Document Modal */}
+            {scanClient && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm" onClick={() => setScanClient(null)}>
+                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+                            <div>
+                                <p className="text-sm font-bold text-slate-800">Ajouter un document</p>
+                                <p className="text-xs text-slate-400">{scanClient.nom} {scanClient.prenom}</p>
+                            </div>
+                            <button onClick={() => setScanClient(null)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400"><X size={16} /></button>
+                        </div>
+                        <div className="px-5 py-4 space-y-4">
+                            <div>
+                                <label className="block text-xs font-medium text-slate-600 mb-1">Titre du document</label>
+                                <input
+                                    type="text"
+                                    value={scanTitle}
+                                    onChange={e => setScanTitle(e.target.value)}
+                                    placeholder="Ex: Jugement N°32/1, PV d'audience..."
+                                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-medium text-slate-600 mb-1">Fichier (PDF, image…)</label>
+                                <label className="flex flex-col items-center justify-center w-full h-28 border-2 border-dashed border-slate-200 rounded-xl cursor-pointer hover:border-brand-400 hover:bg-brand-50/30 transition">
+                                    {scanFile ? (
+                                        <div className="text-center px-3">
+                                            <FileText size={22} className="mx-auto text-brand-500 mb-1" />
+                                            <p className="text-xs font-semibold text-slate-700 truncate max-w-[200px]">{scanFile.name}</p>
+                                            <p className="text-[10px] text-slate-400">{(scanFile.size / 1024).toFixed(0)} KB</p>
+                                        </div>
+                                    ) : (
+                                        <div className="text-center">
+                                            <FolderOpen size={22} className="mx-auto text-slate-300 mb-1" />
+                                            <p className="text-xs text-slate-400">Cliquez pour choisir un fichier</p>
+                                        </div>
+                                    )}
+                                    <input type="file" className="hidden" accept=".pdf,.jpg,.jpeg,.png" onChange={e => setScanFile(e.target.files?.[0] ?? null)} />
+                                </label>
+                            </div>
+                            <button
+                                onClick={handleScanUpload}
+                                disabled={!scanFile || scanUploading}
+                                className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-sm font-semibold transition flex items-center justify-center gap-2"
+                            >
+                                {scanUploading ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+                                {scanUploading ? 'Envoi en cours…' : 'Ajouter le document'}
                             </button>
                         </div>
                     </div>

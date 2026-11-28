@@ -25,8 +25,16 @@ class StatsController extends Controller
         // 1. Total Investissement (Sum of all Terrain totals)
         $totalInvested = Terrain::sum('total');
 
-        // 2. Total Encaissements (Sum of payments minus refunds)
-        $totalEncaissements = payments::selectRaw(PaymentMath::sqlSum() . ' as net_total')
+        // 2. Total Encaissements — excludes Juridique clients (tracked separately)
+        $totalEncaissements = payments::join('clients', 'payments.client_id', '=', 'clients.id')
+            ->where('clients.statut', '!=', 'Juridique')
+            ->selectRaw(PaymentMath::sqlSum('payments.') . ' as net_total')
+            ->value('net_total') ?? 0;
+
+        // 2b. Juridique encaissements (separate bucket — not counted in main stats)
+        $juridiqueEncaissements = payments::join('clients', 'payments.client_id', '=', 'clients.id')
+            ->where('clients.statut', 'Juridique')
+            ->selectRaw(PaymentMath::sqlSum('payments.') . ' as net_total')
             ->value('net_total') ?? 0;
 
         // 3. Total Réservations (Count of clients)
@@ -88,6 +96,8 @@ class StatsController extends Controller
         $allBiens = Bien::with('clients')->get()->groupBy('terrain_id');
         
         $allPaymentsByTerrain = payments::join('biens', 'payments.bien_id', '=', 'biens.id')
+            ->join('clients', 'payments.client_id', '=', 'clients.id')
+            ->where('clients.statut', '!=', 'Juridique')
             ->selectRaw('biens.terrain_id, ' . PaymentMath::sqlSum('payments.') . ' as net_total')
             ->groupBy('biens.terrain_id')
             ->pluck('net_total', 'terrain_id');
@@ -152,7 +162,9 @@ class StatsController extends Controller
             $tBiensTypes = $tBiens->groupBy('type_bien')->map->count()->toArray();
 
             // Chiffre d'Affaires calculation (Property + Annexes)
-            $tChiffreAffaires = $tBiens->filter(fn($b) => $b->clients->isNotEmpty())
+            $tChiffreAffaires = $tBiens
+                ->filter(fn($b) => $b->clients->isNotEmpty())
+                ->filter(fn($b) => $b->clients->first()->statut !== 'Juridique')
                 ->sum(function($b) use ($annexByBien) {
                     $client = $b->clients->first();
                     $basePrice = $client->avec_finition ? $b->prix_global_finition : $b->prix_global_non_finition;
@@ -207,10 +219,12 @@ class StatsController extends Controller
             $monthStr = $month->format('Y-m');
             $monthLabel = $month->translatedFormat('M y');
 
-            // Income this month
-            $income = payments::whereYear('payment_date', $month->year)
-                ->whereMonth('payment_date', $month->month)
-                ->selectRaw(PaymentMath::sqlSum() . ' as total')
+            // Income this month (excludes Juridique clients)
+            $income = payments::join('clients', 'payments.client_id', '=', 'clients.id')
+                ->where('clients.statut', '!=', 'Juridique')
+                ->whereYear('payments.payment_date', $month->year)
+                ->whereMonth('payments.payment_date', $month->month)
+                ->selectRaw(PaymentMath::sqlSum('payments.') . ' as total')
                 ->value('total') ?? 0;
 
             // Expenses this month (Purchase Invoices + Local Charges + Contractor Payments)
@@ -248,6 +262,7 @@ class StatsController extends Controller
         return response()->json([
             'investissement' => (float) $totalInvested,
             'encaissements' => (float) $totalEncaissements,
+            'juridique_encaissements' => (float) $juridiqueEncaissements,
             'reservations' => $totalReservations,
             'charges' => (float) $totalCharges,
             'charges_details' => [

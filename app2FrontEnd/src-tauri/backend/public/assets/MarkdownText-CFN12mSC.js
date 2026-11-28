@@ -1,0 +1,1 @@
+import{j as n}from"./react-WCNXW_Aj.js";const o=({text:s})=>{if(!s)return null;const t=String(s).split(/(\*\*.*?\*\*)/g);return n.jsx("span",{children:t.map((r,i)=>r.startsWith("**")&&r.endsWith("**")?n.jsx("strong",{children:r.slice(2,-2)},i):r)})};export{o as M};

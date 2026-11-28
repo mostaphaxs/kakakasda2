@@ -169,7 +169,9 @@ Route::middleware('auth:sanctum')->group(function () {
     // Workers (Ouvriers)
     Route::apiResource('ouvriers', OuvrierController::class);
     Route::post('/ouvriers/{id}/missions', [OuvrierController::class, 'storeMission']);
+    Route::post('/ouvriers/{id}/next-quinzaine', [OuvrierController::class, 'nextQuinzaine']);
     Route::put('/ouvrier-missions/{id}', [OuvrierController::class, 'updateMission']);
+    Route::post('/ouvrier-missions/{id}/finish', [OuvrierController::class, 'finishMission']);
     Route::delete('/ouvrier-missions/{id}', [OuvrierController::class, 'destroyMission']);
     Route::post('/ouvriers/{id}/payments', [OuvrierController::class, 'storePayment']);
     Route::delete('/ouvrier-payments/{id}', [OuvrierController::class, 'destroyPayment']);

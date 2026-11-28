@@ -1,24 +1,28 @@
 // src/component/AddClient.tsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import type { SubmitHandler } from 'react-hook-form';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { UserPlus, ArrowLeft, Save, Loader2, Upload, X, FileText, PlusCircle, Mail } from 'lucide-react';
+import { UserPlus, ArrowLeft, Save, Loader2, Upload, X, FileText, PlusCircle, Mail, Search, CheckCircle2, Building2, Check } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { Controller } from 'react-hook-form';
 import EnhancedInput from './common/EnhancedInput';
+import { useActiveProject } from '../lib/activeProject';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface Bien {
     id: number;
+    terrain_id?: number;
     type_bien: string;
     num_appartement: string | null;
     statut: string;
     immeuble?: string;
     etage?: number;
     nom?: string;
+    surface_m2?: number;
+    terrain?: { id?: number; nom_projet?: string; nom_terrain?: string };
 }
 
 interface ClientFormInputs {
@@ -87,6 +91,32 @@ const AddClient: React.FC = () => {
     const selectedBienId = watch('bien_id');
     const cinValue = watch('cin');
 
+    const activeProject = useActiveProject();
+    const [bienSearchTerm, setBienSearchTerm] = useState('');
+    const [filterByProject, setFilterByProject] = useState(true);
+
+    const filteredBiens = useMemo(() => {
+        return biens.filter(b => {
+            if (filterByProject && activeProject && b.terrain_id) {
+                if (b.terrain_id !== activeProject.id) return false;
+            }
+            if (!bienSearchTerm.trim()) return true;
+            const q = bienSearchTerm.toLowerCase().trim();
+            return (
+                (b.num_appartement && b.num_appartement.toLowerCase().includes(q)) ||
+                (b.nom && b.nom.toLowerCase().includes(q)) ||
+                (b.immeuble && b.immeuble.toLowerCase().includes(q)) ||
+                (b.type_bien && b.type_bien.toLowerCase().includes(q)) ||
+                (b.terrain?.nom_projet && b.terrain.nom_projet.toLowerCase().includes(q)) ||
+                String(b.id).includes(q)
+            );
+        });
+    }, [biens, filterByProject, activeProject, bienSearchTerm]);
+
+    const chosenBien = useMemo(() => {
+        return biens.find(b => String(b.id) === String(selectedBienId));
+    }, [biens, selectedBienId]);
+
     // ── Search existing client by CIN ──────────────────────────────────────────
     useEffect(() => {
         if (!cinValue || cinValue.length < 4) {
@@ -152,8 +182,8 @@ const AddClient: React.FC = () => {
                 body: JSON.stringify({
                     nom: data.nom.trim(),
                     prenom: data.prenom.trim(),
-                    cin: data.cin.trim().toUpperCase(),
-                    tel: data.tel.trim(),
+                    cin: data.cin ? data.cin.trim().toUpperCase() : null,
+                    tel: data.tel ? data.tel.trim() : null,
                     tel_2: data.tel_2 ? data.tel_2.trim() : null,
                     email: data.email ? data.email.trim() : null,
                     adresse: data.adresse ? data.adresse.trim() : null,
@@ -277,16 +307,15 @@ const AddClient: React.FC = () => {
                                 />
                             </FieldWrapper>
 
-                            <FieldWrapper label="CIN *" error={errors.cin?.message} fieldError={fieldErrors.cin}>
+                            <FieldWrapper label="CIN" error={errors.cin?.message} fieldError={fieldErrors.cin}>
                                 <Controller
                                     name="cin"
                                     control={control}
                                     rules={{
-                                        required: 'Le CIN est requis.',
                                         maxLength: { value: 30, message: 'Max 30 caractères.' },
                                         validate: (val) => {
                                             const cleanVal = (val || '').replace(/\*\*/g, '');
-                                            if (!cleanVal) return 'Le CIN est requis.';
+                                            if (!cleanVal) return true;
                                             if (!/^[A-Za-z]{1,2}[0-9]{4,9}$/.test(cleanVal)) {
                                                 return 'Format invalide (ex: AB123456).';
                                             }
@@ -319,11 +348,10 @@ const AddClient: React.FC = () => {
                                 )}
                             </FieldWrapper>
 
-                            <FieldWrapper label="Téléphone *" error={errors.tel?.message} fieldError={fieldErrors.tel}>
+                            <FieldWrapper label="Téléphone" error={errors.tel?.message} fieldError={fieldErrors.tel}>
                                 <input
                                     type="tel"
                                     {...register('tel', {
-                                        required: 'Le téléphone est requis.',
                                         maxLength: { value: 20, message: 'Max 20 caractères.' },
                                         pattern: {
                                             value: /^[+0-9\s\-()]{6,20}$/,
@@ -388,29 +416,125 @@ const AddClient: React.FC = () => {
                         </div>
                         <div className="px-6 py-6 grid grid-cols-1 sm:grid-cols-2 gap-5">
 
-                            {/* Biens liés */}
+                            {/* Biens liés avec recherche & filtre de projet */}
                             <div className="sm:col-span-2">
                                 <FieldWrapper label="Bien réservé (optionnel)" error={errors.bien_id?.message} fieldError={fieldErrors.bien_id}>
+                                    <input type="hidden" {...register('bien_id')} />
                                     {loadingBiens ? (
                                         <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 text-slate-400 text-sm">
-                                            <Loader2 size={14} className="animate-spin" /> Chargement…
+                                            <Loader2 size={14} className="animate-spin" /> Chargement des biens…
+                                        </div>
+                                    ) : chosenBien ? (
+                                        <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between gap-4 duration-200">
+                                            <div className="flex items-center gap-3">
+                                                <div className="w-10 h-10 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
+                                                    <Check size={20} />
+                                                </div>
+                                                <div>
+                                                    <p className="text-sm font-semibold text-emerald-950">
+                                                        {chosenBien.type_bien === 'Appartement' ? 'Bloc' : chosenBien.type_bien}
+                                                        {chosenBien.nom ? ` (${chosenBien.nom})` : ''}
+                                                        {chosenBien.immeuble ? ` · Imm. ${chosenBien.immeuble}` : ''}
+                                                        {chosenBien.num_appartement ? ` · Appt ${chosenBien.num_appartement}` : ''}
+                                                    </p>
+                                                    <p className="text-xs text-emerald-700/80 font-medium">
+                                                        {chosenBien.etage === 0 ? 'RDC' : `Étage ${chosenBien.etage}`}
+                                                        {chosenBien.surface_m2 ? ` · ${chosenBien.surface_m2} m²` : ''}
+                                                        {chosenBien.terrain?.nom_projet ? ` · Projet: ${chosenBien.terrain.nom_projet}` : ''}
+                                                        {' · '}
+                                                        <span className="font-semibold text-emerald-800">🟢 {chosenBien.statut}</span>
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setValue('bien_id', '')}
+                                                className="px-3 py-1.5 bg-white border border-emerald-300 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-900 rounded-lg text-xs font-semibold transition shadow-sm"
+                                            >
+                                                Changer / Retirer
+                                            </button>
                                         </div>
                                     ) : (
-                                        <select
-                                            {...register('bien_id')}
-                                            className={inputCls(!!errors.bien_id)}
-                                        >
-                                            <option value="">— Choisir un bien —</option>
-                                            {biens.map((b) => (
-                                                <option
-                                                    key={b.id}
-                                                    value={b.id}
-                                                    disabled={b.statut !== 'Libre'}
-                                                >
-                                                    {b.type_bien === 'Appartement' ? 'Bloc' : b.type_bien} {b.nom ? `(${b.nom})` : ''} {b.immeuble ? `(Imm. ${b.immeuble})` : ''} {b.num_appartement ? `(N° Appartement ${b.num_appartement})` : ''} · {b.etage === 0 ? 'RDC' : `Étage ${b.etage}`} · {b.statut === 'Libre' ? '🟢 Libre' : '🟠 Réservé'}
-                                                </option>
-                                            ))}
-                                        </select>
+                                        <div className="space-y-2">
+                                            {/* Projet Indicator & Filter Toggle */}
+                                            {activeProject && (
+                                                <div className="flex items-center justify-between text-xs bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg">
+                                                    <span className="font-semibold text-slate-700 flex items-center gap-1.5">
+                                                        <Building2 size={13} className="text-brand-500" />
+                                                        Projet sélectionné : <span className="text-brand-600">{activeProject.name}</span>
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFilterByProject(!filterByProject)}
+                                                        className="text-xs text-brand-600 hover:underline font-medium"
+                                                    >
+                                                        {filterByProject ? 'Voir tous les projets' : `Restreindre à ${activeProject.name}`}
+                                                    </button>
+                                                </div>
+                                            )}
+
+                                            {/* Search input for bien (E31, N° appt, immeuble...) */}
+                                            <div className="relative">
+                                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                                                <input
+                                                    type="text"
+                                                    value={bienSearchTerm}
+                                                    onChange={(e) => setBienSearchTerm(e.target.value)}
+                                                    placeholder="Tapez le N° d'appartement, code (ex: E31), immeuble, type..."
+                                                    className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20"
+                                                />
+                                                {bienSearchTerm && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setBienSearchTerm('')}
+                                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                                                    >
+                                                        <X size={14} />
+                                                    </button>
+                                                )}
+                                            </div>
+
+                                            {/* Scrollable list of available units */}
+                                            <div className="max-h-56 overflow-y-auto space-y-1 p-1 bg-white border border-slate-200 rounded-lg shadow-inner">
+                                                {filteredBiens.filter(b => b.statut === 'Libre').length > 0 ? (
+                                                    filteredBiens
+                                                        .filter(b => b.statut === 'Libre')
+                                                        .map((b) => (
+                                                            <button
+                                                                key={b.id}
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setValue('bien_id', String(b.id));
+                                                                    toast.success(`Bien sélectionné : ${b.type_bien} ${b.nom || b.num_appartement || ''}`);
+                                                                }}
+                                                                className="w-full text-left px-3 py-2 rounded-lg hover:bg-emerald-50 hover:border-emerald-200 border border-transparent transition flex items-center justify-between group"
+                                                            >
+                                                                <div className="min-w-0">
+                                                                    <p className="text-xs font-semibold text-slate-800 group-hover:text-emerald-900">
+                                                                        {b.type_bien === 'Appartement' ? 'Bloc' : b.type_bien}
+                                                                        {b.nom ? ` (${b.nom})` : ''}
+                                                                        {b.immeuble ? ` · Imm. ${b.immeuble}` : ''}
+                                                                        {b.num_appartement ? ` · Appt ${b.num_appartement}` : ''}
+                                                                    </p>
+                                                                    <p className="text-[11px] text-slate-400 font-medium">
+                                                                        {b.etage === 0 ? 'RDC' : `Étage ${b.etage}`}
+                                                                        {b.surface_m2 ? ` · ${b.surface_m2} m²` : ''}
+                                                                        {b.terrain?.nom_projet ? ` · Projet: ${b.terrain.nom_projet}` : ''}
+                                                                    </p>
+                                                                </div>
+                                                                <span className="shrink-0 px-2 py-0.5 text-[10px] font-semibold rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                                                    🟢 Libre
+                                                                </span>
+                                                            </button>
+                                                        ))
+                                                ) : (
+                                                    <div className="py-6 text-center text-xs text-slate-400">
+                                                        Aucun bien libre ne correspond à votre recherche {bienSearchTerm ? `"${bienSearchTerm}"` : ''}
+                                                        {activeProject && filterByProject ? ` dans le projet ${activeProject.name}` : ''}.
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
                                     )}
                                 </FieldWrapper>
                             </div>
