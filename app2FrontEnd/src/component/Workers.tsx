@@ -697,9 +697,14 @@ const Workers = () => {
     const handleAddPayment = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!selectedWorker) return;
+        const amount = parseNumber(paymentForm.amount);
+        const remaining = selectedWorker.total_earned - selectedWorker.paid_amount;
+        if (amount > remaining + 0.01) {
+            toast.error(`Montant dépasse le solde dû (${remaining.toLocaleString('fr-MA')} DH). Paiement bloqué.`);
+            return;
+        }
         setIsSubmitting(true);
         try {
-            const amount = parseNumber(paymentForm.amount);
             const created = await apiFetch<WorkerPayment>(`/ouvriers/${selectedWorker.id}/payments`, {
                 method: 'POST',
                 body: JSON.stringify({
