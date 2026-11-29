@@ -244,7 +244,8 @@ const Clients = () => {
     const handleOpenCancelClient = (client: Client) => {
         setClientToCancel(client);
         const totalPaid = clientPaid(client as any);
-        const penalty = Math.round(totalPaid * 0.10);
+        const bienPrice = clientPrice(client as any);
+        const penalty = Math.round(bienPrice * 0.10);
         const refund = Math.max(0, totalPaid - penalty);
         setClientCancelPenaltyPct(10);
         setClientCancelPenaltyAmount(formatNumber(String(penalty)));
@@ -257,7 +258,8 @@ const Clients = () => {
     const handleApplyPenaltyPct = (pct: number) => {
         if (!clientToCancel) return;
         const totalPaid = clientPaid(clientToCancel as any);
-        const penalty = Math.round(totalPaid * (pct / 100));
+        const bienPrice = clientPrice(clientToCancel as any);
+        const penalty = Math.round(bienPrice * (pct / 100));
         const other = parseNumber(clientCancelOtherDeductions);
         const refund = Math.max(0, totalPaid - penalty - other);
         setClientCancelPenaltyPct(pct);

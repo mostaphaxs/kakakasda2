@@ -15,6 +15,7 @@ import { extractMissionFromVoice } from '../lib/gemini';
 import { confirmDialog } from './common/ConfirmDialog';
 import { downloadWorkerReceipt } from '../lib/lazyDocs';
 import { usePersistedState, useUrlSearch } from '../lib/usePersistedState';
+import { useAppSettings } from '../lib/appSettings';
 
 // ── Paiement prévu d'une mission ──────────────────────────────────────────────
 type PayTerm = 'fin' | '15j' | '1m' | 'date';
@@ -30,13 +31,8 @@ const frDay = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/');
 const missionBaseDate = (f: { type: string; start_date: string; end_date: string }) =>
     (f.type === 'periode' && f.end_date) ? f.end_date : f.start_date;
 
-// Fixed Moroccan public holidays (MM-DD)
-const MOROCCAN_HOLIDAYS = ['01-01','01-11','05-01','07-30','08-14','08-20','08-21','11-06','11-18'];
 function isNonWorkingDay(d: Date): boolean {
-    const day = d.getDay();
-    if (day === 0 || day === 6) return true;
-    const mmdd = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    return MOROCCAN_HOLIDAYS.includes(mmdd);
+    return d.getDay() === 0; // only Sunday is skipped
 }
 /** Returns end date after exactly `workingDays` working days from startIso (inclusive) */
 function addWorkingDays(startIso: string, workingDays: number): string {
@@ -96,7 +92,7 @@ interface WorkerMission {
     id: number;
     ouvrier_id: number;
     terrain_id: number | null;
-    type: 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait' | 'quinzaine';
+    type: 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait' | 'quinzaine' | 'lgabs_m2' | 'lgabs_ml' | 'sbagha_m2';
     start_date: string;
     end_date: string | null;
     payment_due_date?: string | null;
@@ -153,6 +149,8 @@ const Workers = () => {
     useUrlSearch(setSearchTerm);
     const [filterSpeciality, setFilterSpeciality] = usePersistedState('Workers.filterSpeciality', 'all');
 
+    const { settings: appSettings } = useAppSettings();
+
     // Modals
     const [isWorkerModalOpen, setIsWorkerModalOpen] = useState(false);
     const [isMissionModalOpen, setIsMissionModalOpen] = useState(false);
@@ -161,6 +159,7 @@ const Workers = () => {
     const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
     const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
     const [selectedPayment, setSelectedPayment] = useState<WorkerPayment | null>(null);
+    const [receiptSignMode, setReceiptSignMode] = useState<'signature' | 'empreinte' | 'les-deux'>('signature');
     const [activeTab, setActiveTab] = useState<'missions' | 'payments'>('missions');
 
     // Selected Data
@@ -224,7 +223,7 @@ const Workers = () => {
     const [missionForm, setMissionForm] = useState({
         terrain_id: '',
         bien_id: '',
-        type: 'quinzaine' as 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait' | 'quinzaine',
+        type: 'quinzaine' as 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait' | 'quinzaine' | 'lgabs_m2' | 'lgabs_ml' | 'sbagha_m2',
         start_date: new Date().toISOString().split('T')[0],
         end_date: (() => {
             const d = new Date();
@@ -256,7 +255,7 @@ const Workers = () => {
         primarySearchTerm: '',
         terrain_id: '',
         bien_id: '',
-        type: 'journalier' as 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait',
+        type: 'journalier' as 'journalier' | 'periode' | 'm2' | 'ml' | 'forfait' | 'lgabs_m2' | 'lgabs_ml' | 'sbagha_m2',
         start_date: new Date().toISOString().split('T')[0],
         end_date: '',
         payment_term: 'fin' as PayTerm,
@@ -305,6 +304,9 @@ const Workers = () => {
         { value: 'm2', label: 'Mètre Carré (m²)', icon: <Maximize size={16} />, desc: 'Paiement à la surface' },
         { value: 'ml', label: 'Mètre Linéaire (ml)', icon: <Ruler size={16} />, desc: 'Paiement à la longueur' },
         { value: 'forfait', label: 'Forfait (Montant Global)', icon: <Briefcase size={16} />, desc: 'Montant fixe pour la tâche' },
+        { value: 'lgabs_m2', label: 'Enduit m²', icon: <Maximize size={16} />, desc: 'Enduit — tarif au mètre carré' },
+        { value: 'lgabs_ml', label: 'Enduit ml', icon: <Ruler size={16} />, desc: 'Enduit — tarif au mètre linéaire' },
+        { value: 'sbagha_m2', label: 'Peinture m²', icon: <Maximize size={16} />, desc: 'Peinture — tarif au mètre carré' },
     ];
 
     const fetchWorkers = async () => {
@@ -549,7 +551,7 @@ const Workers = () => {
             setScanFile(null);
             fetchWorkers();
         } catch (err: any) {
-            toast.error(err.message || 'Erreur lors de l’enregistrement');
+            toast.error(err.message || `Erreur lors de l'enregistrement`);
         } finally {
             setIsSubmitting(false);
         }
@@ -603,7 +605,7 @@ const Workers = () => {
             const updated = await apiFetch<Worker>(`/ouvriers/${selectedWorker.id}`);
             setSelectedWorker(updated);
         } catch (err: any) {
-            toast.error(err.message || 'Erreur lors de l’ajout de la mission');
+            toast.error(err.message || `Erreur lors de l'ajout de la mission`);
         } finally {
             setIsSubmitting(false);
         }
@@ -641,7 +643,7 @@ const Workers = () => {
                 setSelectedWorker(updated);
             }
         } catch (err: any) {
-            toast.error(err.message || 'Erreur lors de la clôture du travail');
+            toast.error(err.message || `Erreur lors de la clôture du travail`);
         } finally {
             setIsSubmitting(false);
         }
@@ -695,9 +697,14 @@ const Workers = () => {
     const handleAddPayment = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!selectedWorker) return;
+        const amount = parseNumber(paymentForm.amount);
+        const remaining = selectedWorker.total_earned - selectedWorker.paid_amount;
+        if (amount > remaining + 0.01) {
+            toast.error(`Montant dépasse le solde dû (${remaining.toLocaleString('fr-MA')} DH). Paiement bloqué.`);
+            return;
+        }
         setIsSubmitting(true);
         try {
-            const amount = parseNumber(paymentForm.amount);
             const created = await apiFetch<WorkerPayment>(`/ouvriers/${selectedWorker.id}/payments`, {
                 method: 'POST',
                 body: JSON.stringify({
@@ -709,12 +716,12 @@ const Workers = () => {
             toast.success('Versement enregistré');
             setIsPaymentModalOpen(false);
             fetchWorkers();
-            // the receipt to hand to the worker
             if (created?.id) {
-                receiptPdf(selectedWorker, { ...paymentForm, ...created, amount }, Number(selectedWorker.paid_amount) + amount);
+                setSelectedPayment({ ...paymentForm, ...created, amount } as WorkerPayment);
+                setIsReceiptModalOpen(true);
             }
         } catch (err: any) {
-            toast.error(err.message || 'Erreur lors de l’ajout du paiement');
+            toast.error(err.message || `Erreur lors de l'ajout du paiement`);
         } finally {
             setIsSubmitting(false);
         }
@@ -765,7 +772,7 @@ const Workers = () => {
             setIsGlobalMissionModalOpen(false);
             fetchWorkers();
         } catch (err: any) {
-            toast.error(err.message || 'Erreur lors de l’ajout de la mission');
+            toast.error(err.message || `Erreur lors de l'ajout de la mission`);
         } finally {
             setIsSubmitting(false);
         }
@@ -1083,7 +1090,7 @@ const Workers = () => {
                                         </td>
                                         <td className="px-4 py-3 text-center">
                                             <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl border font-semibold text-xs tabular-nums shadow-sm ${balance > 0 ? 'bg-rose-50 !border-rose-100 text-rose-600' : 'bg-emerald-50 border-emerald-100 text-emerald-600'}`}>
-                                                {balance === 0 ? '✓ Soldé' : <>{balance.toLocaleString('fr-MA')} <span className="text-[9px]">DH</span></>}
+                                                {balance <= 0 ? '✓ Soldé' : <>{balance.toLocaleString('fr-MA')} <span className="text-[9px]">DH</span></>}
                                             </div>
                                         </td>
                                         <td className="px-4 py-3 text-right">
@@ -1121,7 +1128,7 @@ const Workers = () => {
                                                 <button
                                                     onClick={() => {
                                                         setSelectedWorker(worker);
-                                                        const balance = worker.total_earned - worker.paid_amount;
+                                                        const balance = Math.max(0, worker.total_earned - worker.paid_amount);
                                                         setPaymentForm({
                                                             ...paymentForm,
                                                             amount: formatNumber(balance.toString()),
@@ -1478,7 +1485,7 @@ const Workers = () => {
                                     {missionForm.type !== 'forfait' && (
                                         <div>
                                             <label className="block text-xs font-medium mb-2 text-slate-600">
-                                                {missionForm.type === 'quinzaine' ? 'Jours du cycle' : missionForm.type === 'journalier' ? 'Nombre de Jours' : missionForm.type === 'periode' ? 'Jours prévus' : missionForm.type === 'm2' ? 'Surface (m²)' : 'Longueur (ml)'}
+                                                {missionForm.type === 'quinzaine' ? 'Jours du cycle' : missionForm.type === 'journalier' ? 'Nombre de Jours' : missionForm.type === 'periode' ? 'Jours prévus' : missionForm.type === 'm2' ? 'Surface (m²)' : missionForm.type === 'lgabs_m2' ? 'Surface Enduit (m²)' : missionForm.type === 'sbagha_m2' ? 'Surface Peinture (m²)' : missionForm.type === 'lgabs_ml' ? 'Longueur Enduit (ml)' : 'Longueur (ml)'}
                                             </label>
                                             <input
                                                 type="text"
@@ -1497,7 +1504,7 @@ const Workers = () => {
                                             {(missionForm.type === 'quinzaine' || missionForm.type === 'periode') && missionForm.start_date && missionForm.end_date && (() => {
                                                 const skipped = countNonWorkingDays(missionForm.start_date, missionForm.end_date);
                                                 return skipped > 0 ? (
-                                                    <p className="mt-1 text-xs text-amber-500 font-medium">{skipped} j non travaillés (WE + fériés) exclus automatiquement</p>
+                                                    <p className="mt-1 text-xs text-amber-500 font-medium">{skipped} dimanche{skipped > 1 ? 's' : ''} exclu{skipped > 1 ? 's' : ''} automatiquement</p>
                                                 ) : null;
                                             })()}
                                         </div>
@@ -1785,13 +1792,16 @@ const Workers = () => {
                                                 {selectedWorker.paid_amount.toLocaleString('fr-MA')} <span className="text-xs text-emerald-400">DH</span>
                                             </p>
                                         </div>
-                                        <div className={`col-span-2 p-5 rounded-xl border relative overflow-hidden group ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'bg-rose-50 !border-rose-100' : 'bg-blue-50 border-blue-100'}`}>
-                                            <p className={`text-xs font-semibold mb-1 ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'text-rose-400' : 'text-blue-400'}`}>
+                                        <div className={`col-span-2 p-5 rounded-xl border relative overflow-hidden group ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'bg-rose-50 !border-rose-100' : 'bg-emerald-50 border-emerald-100'}`}>
+                                            <p className={`text-xs font-semibold mb-1 ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'text-rose-400' : 'text-emerald-500'}`}>
                                                 Solde à Payer
                                             </p>
-                                            <p className={`text-2xl font-bold tabular-nums ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'text-rose-600' : 'text-blue-600'}`}>
-                                                {(selectedWorker.total_earned - selectedWorker.paid_amount).toLocaleString('fr-MA')} <span className="text-xs font-medium opacity-60">DH</span>
+                                            <p className={`text-2xl font-bold tabular-nums ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                                {Math.max(0, selectedWorker.total_earned - selectedWorker.paid_amount).toLocaleString('fr-MA')} <span className="text-xs font-medium opacity-60">DH</span>
                                             </p>
+                                            {selectedWorker.total_earned - selectedWorker.paid_amount <= 0 && (
+                                                <p className="text-[10px] text-emerald-500 font-medium mt-0.5">✓ Soldé</p>
+                                            )}
                                         </div>
                                     </div>
 
@@ -2157,15 +2167,20 @@ const Workers = () => {
                                     />
                                 </div>
                                 <div className="mt-2 flex justify-between items-center px-1">
-                                    <p className="text-xs text-rose-500 font-medium">Solde: {(selectedWorker.total_earned - selectedWorker.paid_amount).toLocaleString('fr-MA')} DH</p>
+                                    <p className="text-xs text-slate-400 font-medium">Solde dû: {Math.max(0, selectedWorker.total_earned - selectedWorker.paid_amount).toLocaleString('fr-MA')} DH</p>
                                     <button
                                         type="button"
-                                        onClick={() => setPaymentForm({ ...paymentForm, amount: formatNumber(String(selectedWorker.total_earned - selectedWorker.paid_amount)) })}
+                                        onClick={() => setPaymentForm({ ...paymentForm, amount: formatNumber(String(Math.max(0, selectedWorker.total_earned - selectedWorker.paid_amount))) })}
                                         className="text-xs font-semibold text-blue-600 hover:underline"
                                     >
                                         Payer le reste
                                     </button>
                                 </div>
+                                {parseNumber(paymentForm.amount) > (selectedWorker.total_earned - selectedWorker.paid_amount) + 0.01 && (
+                                    <p className="mt-1.5 text-xs text-rose-600 font-semibold flex items-center gap-1">
+                                        ⚠️ Montant dépasse le solde dû — paiement bloqué
+                                    </p>
+                                )}
                             </div>
 
                             <div className="grid grid-cols-2 gap-4">
@@ -2638,108 +2653,154 @@ const Workers = () => {
             {/* Receipt Modal (Printable) */}
             {isReceiptModalOpen && selectedWorker && selectedPayment && (
                 <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 duration-300 bg-slate-950/50 animate-fade-in">
-                    <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl overflow-hidden duration-300 ring-1 ring-slate-900/5 animate-dialog-in">
-                        <div className="px-8 py-4 border-b border-slate-100 flex items-center justify-between no-print">
-                            <h3 className="font-semibold text-slate-800 text-xs">Aperçu du Reçu de Paiement</h3>
+                    <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl overflow-hidden duration-300 ring-1 ring-slate-900/5 animate-dialog-in">
+                        {/* Toolbar — hidden on print */}
+                        <div className="px-6 py-3 border-b border-slate-100 flex items-center justify-between no-print flex-wrap gap-3">
+                            <div className="flex items-center gap-1 bg-slate-100 rounded-lg p-1">
+                                {(['signature', 'empreinte', 'les-deux'] as const).map(mode => (
+                                    <button
+                                        key={mode}
+                                        type="button"
+                                        onClick={() => setReceiptSignMode(mode)}
+                                        className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${receiptSignMode === mode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                                    >
+                                        {mode === 'signature' ? '✍️ Signature' : mode === 'empreinte' ? '🖐 Empreinte' : '✍️🖐 Les deux'}
+                                    </button>
+                                ))}
+                            </div>
                             <div className="flex items-center gap-2">
-                                <button
-                                    onClick={() => receiptPdf(selectedWorker, selectedPayment)}
-                                    className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium text-sm transition border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                                    type="button"
-                                >
-                                    <Download size={16} /> PDF
+                                <button onClick={() => receiptPdf(selectedWorker, selectedPayment)} className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50" type="button">
+                                    <Download size={15} /> PDF
                                 </button>
-                                <button
-                                    onClick={() => window.print()}
-                                    className="flex items-center gap-2 px-4 py-2 text-white rounded-lg font-medium text-sm transition shadow-sm bg-slate-900 hover:bg-slate-800"
-                                    type="button"
-                                >
-                                    <Printer size={16} /> Imprimer
+                                <button onClick={() => window.print()} className="flex items-center gap-2 px-3 py-1.5 text-white rounded-lg text-sm font-medium bg-slate-900 hover:bg-slate-800" type="button">
+                                    <Printer size={15} /> Imprimer
                                 </button>
-                                <button onClick={() => setIsReceiptModalOpen(false)} className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 transition-colors hover:text-slate-900 hover:bg-slate-100" type="button">
+                                <button onClick={() => setIsReceiptModalOpen(false)} className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-100" type="button">
                                     <X size={16} />
                                 </button>
                             </div>
                         </div>
 
-                        <div className="p-12 bg-white print:p-0" id="receipt-content">
-                            {/* Receipt Design */}
-                            <div className="border-[3px] border-double border-slate-900 p-8 relative">
-                                {/* Header */}
-                                <div className="flex justify-between items-start mb-10 pb-6 border-b-2 border-slate-900 border-dotted">
+                        <div id="receipt-content" style={{ fontFamily: 'Arial, sans-serif', backgroundColor: 'white', display: 'flex', flexDirection: 'column', overflowY: 'auto', maxHeight: '82vh', width: '100%' }}>
+
+                            {/* ── Header ── */}
+                            <div style={{ borderBottom: '3px solid #1f2937', paddingBottom: '6px', paddingTop: '6px', display: 'flex', justifyContent: 'center' }}>
+                                <img src="/Facture/Header.png" alt="En-tête" style={{ width: '100%', maxHeight: '130px', objectFit: 'contain', padding: '0 30px', display: 'block' }} />
+                            </div>
+
+                            {/* ── Body (grows to fill page) ── */}
+                            <div style={{ flex: 1, padding: '14mm 16mm', display: 'flex', flexDirection: 'column', gap: '18px', color: '#000' }}>
+
+                                {/* Title row */}
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid #d1d5db', paddingBottom: '10px' }}>
                                     <div>
-                                        <h1 className="text-2xl font-bold text-slate-900 tracking-tight mb-1">REÇU DE PAIEMENT</h1>
-                                        <p className="text-xs font-medium text-slate-500">Réf: PAY-OUV-{selectedPayment.id}</p>
+                                        <p style={{ fontSize: '16px', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '2px', margin: 0 }}>Reçu de Paiement</p>
+                                        <p style={{ fontSize: '11px', color: '#6b7280', margin: '3px 0 0' }}>Réf : PAY-OUV-{selectedPayment.id}</p>
                                     </div>
-                                    <div className="text-right">
-                                        <p className="font-semibold text-sm tracking-tight">Date: {selectedPayment.payment_date}</p>
-                                        <p className="text-xs font-medium text-slate-400 mt-1">Document officiel</p>
+                                    <div style={{ textAlign: 'right', fontSize: '11px', color: '#374151' }}>
+                                        <p style={{ margin: 0 }}><strong>Date :</strong> {selectedPayment.payment_date}</p>
                                     </div>
                                 </div>
 
-                                {/* Body */}
-                                <div className="space-y-8 py-4 text-slate-800">
-                                    <div className="flex items-baseline gap-4">
-                                        <span className="text-xs font-semibold text-slate-400 min-w-[120px]">Bénéficiaire :</span>
-                                        <span className="text-lg font-semibold border-b border-slate-200 flex-1">{selectedWorker.name}</span>
+                                {/* Worker info box */}
+                                <div style={{ border: '1px solid #000', padding: '14px 16px' }}>
+                                    <p style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '1.5px', color: '#9ca3af', marginBottom: '10px', marginTop: 0 }}>Informations de l'ouvrier</p>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 32px', fontSize: '12px' }}>
+                                        <div style={{ display: 'flex', gap: '8px' }}><span style={{ color: '#6b7280', minWidth: '90px' }}>Nom complet</span><strong>{selectedWorker.name}</strong></div>
+                                        <div style={{ display: 'flex', gap: '8px' }}><span style={{ color: '#6b7280', minWidth: '60px' }}>CIN</span><strong>{selectedWorker.cin || '—'}</strong></div>
+                                        <div style={{ display: 'flex', gap: '8px' }}><span style={{ color: '#6b7280', minWidth: '90px' }}>Spécialité</span><strong>{selectedWorker.speciality}</strong></div>
+                                        <div style={{ display: 'flex', gap: '8px' }}><span style={{ color: '#6b7280', minWidth: '60px' }}>Téléphone</span><strong>{selectedWorker.phone || '—'}</strong></div>
+                                        {selectedWorker.rib && <div style={{ display: 'flex', gap: '8px', gridColumn: '1 / -1' }}><span style={{ color: '#6b7280', minWidth: '90px' }}>RIB</span><strong style={{ fontFamily: 'monospace' }}>{selectedWorker.rib}</strong></div>}
                                     </div>
-
-                                    <div className="flex items-baseline gap-4">
-                                        <span className="text-xs font-semibold text-slate-400 min-w-[120px]">Montant réglé :</span>
-                                        <div className="flex-1 flex items-baseline gap-2">
-                                            <span className="text-2xl font-bold text-emerald-600">{selectedPayment.amount.toLocaleString('fr-MA')}</span>
-                                            <span className="text-sm font-semibold text-slate-400">Dirhams (DH)</span>
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-baseline gap-4">
-                                        <span className="text-xs font-semibold text-slate-400 min-w-[120px]">Mode de règlement:</span>
-                                        <span className="text-sm font-semibold">{selectedPayment.method} {selectedPayment.reference_no && `• Réf: ${selectedPayment.reference_no}`}</span>
-                                    </div>
-
-                                    {selectedPayment.notes && (
-                                        <div className="bg-slate-50 p-4 rounded-xl border border-slate-100 text-xs text-slate-500">
-                                            " {selectedPayment.notes} "
-                                        </div>
-                                    )}
                                 </div>
+
+                                {/* Payment box */}
+                                <div style={{ border: '1px solid #000', padding: '14px 16px' }}>
+                                    <p style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '1.5px', color: '#9ca3af', marginBottom: '10px', marginTop: 0 }}>Détails du paiement</p>
+                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                                        <tbody>
+                                            <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
+                                                <td style={{ padding: '8px 0', color: '#6b7280', width: '45%' }}>Montant réglé</td>
+                                                <td style={{ padding: '8px 0', fontWeight: 'bold', fontSize: '18px', color: '#065f46' }}>{Number(selectedPayment.amount).toLocaleString('fr-MA')} DH</td>
+                                            </tr>
+                                            <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
+                                                <td style={{ padding: '8px 0', color: '#6b7280' }}>Mode de règlement</td>
+                                                <td style={{ padding: '8px 0', fontWeight: 'bold' }}>{selectedPayment.method}{selectedPayment.reference_no ? ` — Réf: ${selectedPayment.reference_no}` : ''}{selectedPayment.bank_name ? ` (${selectedPayment.bank_name})` : ''}</td>
+                                            </tr>
+                                            <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
+                                                <td style={{ padding: '8px 0', color: '#6b7280' }}>Total versé à ce jour</td>
+                                                <td style={{ padding: '8px 0', fontWeight: 'bold' }}>{Number(selectedWorker.paid_amount).toLocaleString('fr-MA')} DH</td>
+                                            </tr>
+                                            {selectedPayment.notes && (
+                                                <tr>
+                                                    <td style={{ padding: '8px 0', color: '#6b7280' }}>Observation</td>
+                                                    <td style={{ padding: '8px 0', fontStyle: 'italic', color: '#374151' }}>« {selectedPayment.notes} »</td>
+                                                </tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                {/* Declaration */}
+                                <p style={{ fontSize: '11px', fontStyle: 'italic', color: '#6b7280', margin: 0, textAlign: 'center', borderTop: '1px dashed #d1d5db', paddingTop: '12px' }}>
+                                    Je soussigné(e) reconnais avoir reçu de <strong>{appSettings.company.name}</strong> la somme indiquée ci-dessus.
+                                </p>
 
                                 {/* Signatures */}
-                                <div className="mt-16 grid grid-cols-2 gap-20 pt-10">
-                                    <div className="text-center">
-                                        <p className="text-xs font-semibold text-slate-400 mb-16">Signature de l'ouvrier</p>
-                                        <div className="border-t border-slate-300 pt-2 text-xs font-medium text-slate-300">Lu et approuvé</div>
-                                    </div>
-                                    <div className="text-center">
-                                        <p className="text-xs font-semibold text-slate-400 mb-16">Cachet de la société</p>
-                                        <div className="border-t border-slate-300 pt-2 text-xs font-medium text-slate-300">Signature & Cachet</div>
+                                <div style={{ display: 'flex', gap: '24px', flex: 1 }}>
+                                    {(receiptSignMode === 'empreinte' || receiptSignMode === 'les-deux') && (
+                                        <div style={{ flex: 1, textAlign: 'center', display: 'flex', flexDirection: 'column' }}>
+                                            <p style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '1.5px', color: '#9ca3af', marginBottom: '8px' }}>Empreinte digitale</p>
+                                            <div style={{ border: '1px solid #9ca3af', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fff' }}>
+                                                <span style={{ fontSize: '48px', opacity: 0.15 }}>🖐</span>
+                                            </div>
+                                            <p style={{ fontSize: '9px', color: '#9ca3af', marginTop: '6px' }}>{selectedWorker.name}</p>
+                                        </div>
+                                    )}
+                                    {(receiptSignMode === 'signature' || receiptSignMode === 'les-deux') && (
+                                        <div style={{ flex: 1, textAlign: 'center', display: 'flex', flexDirection: 'column' }}>
+                                            <p style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '1.5px', color: '#9ca3af', marginBottom: '8px' }}>Signature de l'ouvrier</p>
+                                            <div style={{ border: '1px solid #9ca3af', flex: 1, background: '#fff' }} />
+                                            <p style={{ fontSize: '9px', color: '#9ca3af', marginTop: '6px' }}>{selectedWorker.name} — Lu et approuvé</p>
+                                        </div>
+                                    )}
+                                    <div style={{ flex: 1, textAlign: 'center', display: 'flex', flexDirection: 'column' }}>
+                                        <p style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '1.5px', color: '#9ca3af', marginBottom: '8px' }}>Cachet &amp; Signature société</p>
+                                        <div style={{ border: '1px solid #9ca3af', flex: 1, background: '#fff' }} />
+                                        <p style={{ fontSize: '9px', color: '#9ca3af', marginTop: '6px' }}>{appSettings.company.name}</p>
                                     </div>
                                 </div>
 
-                                {/* Decorative watermark */}
-                                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] pointer-events-none -rotate-12">
-                                    <Banknote size={300} />
+                            </div>
+
+                            {/* ── Footer ── */}
+                            <div style={{ borderTop: '2px solid #1f2937', padding: '10px 16mm', textAlign: 'center', fontFamily: '"Times New Roman", Times, serif', color: '#1f2937' }}>
+                                <p style={{ fontWeight: '900', textDecoration: 'underline', fontSize: '14px', letterSpacing: '2px', textTransform: 'uppercase', margin: '0 0 4px' }}>{appSettings.company.name}</p>
+                                <p style={{ fontWeight: 'bold', fontSize: '11px', margin: '0 0 6px' }}>{[appSettings.company.address, appSettings.company.city].filter(Boolean).join(', ')}</p>
+                                <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '0 28px', fontSize: '10px', fontWeight: '900' }}>
+                                    {appSettings.company.ice && <span>ICE: {appSettings.company.ice}</span>}
+                                    {appSettings.company.if && <span>IF: {appSettings.company.if}</span>}
+                                    {appSettings.company.rc && <span>RC: N° {appSettings.company.rc}</span>}
+                                    {appSettings.company.capital && <span>Cap. Soc: {appSettings.company.capital}</span>}
+                                    {appSettings.company.phone && <span>TEL: {appSettings.company.phone}</span>}
                                 </div>
                             </div>
                         </div>
 
                         <style>{`
+                            @page { size: A4 portrait; margin: 0; }
                             @media print {
-                                body * {
-                                    visibility: hidden;
-                                }
-                                #receipt-content, #receipt-content * {
-                                    visibility: visible;
-                                }
+                                body * { visibility: hidden; }
+                                #receipt-content, #receipt-content * { visibility: visible; }
                                 #receipt-content {
-                                    position: absolute;
-                                    left: 0;
-                                    top: 0;
-                                    width: 100%;
+                                    position: fixed;
+                                    top: 0; left: 0;
+                                    width: 210mm;
+                                    height: 297mm;
+                                    max-height: none;
+                                    overflow: visible;
                                 }
-                                .no-print {
-                                    display: none !important;
-                                }
+                                .no-print { display: none !important; }
                             }
                         `}</style>
                     </div>

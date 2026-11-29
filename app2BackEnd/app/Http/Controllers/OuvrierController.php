@@ -67,7 +67,7 @@ class OuvrierController extends Controller
         $validated = $request->validate([
             'terrain_id' => 'nullable|exists:terrains,id',
             'bien_id' => 'nullable|exists:biens,id',
-            'type' => 'required|in:journalier,periode,m2,ml,forfait',
+            'type' => 'required|in:journalier,periode,m2,ml,forfait,lgabs_m2,lgabs_ml,sbagha_m2',
             'start_date' => 'required|date',
             'end_date' => 'nullable|date',
             'payment_due_date' => 'nullable|date',
@@ -93,7 +93,7 @@ class OuvrierController extends Controller
         $validated = $request->validate([
             'terrain_id' => 'nullable|exists:terrains,id',
             'bien_id' => 'nullable|exists:biens,id',
-            'type' => 'required|in:journalier,periode,m2,ml,forfait',
+            'type' => 'required|in:journalier,periode,m2,ml,forfait,lgabs_m2,lgabs_ml,sbagha_m2',
             'start_date' => 'required|date',
             'end_date' => 'nullable|date',
             'payment_due_date' => 'nullable|date',
