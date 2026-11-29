@@ -287,22 +287,22 @@ export async function downloadWorkerReceipt({ worker, payment: p, totals }: Work
 
     label(doc, 'Payé à', M, y);
     label(doc, 'Spécialité', M + W / 2, y);
-    value(doc, (worker.name || '').toUpperCase(), M, y + 6, true, 11);
-    value(doc, worker.speciality || '-', M + W / 2, y + 6, true, 11);
-    doc.setFontSize(9); doc.setTextColor(...MUTED);
-    doc.text([worker.cin ? `CIN : ${worker.cin.toUpperCase()}` : '', worker.phone ? `Tél : ${worker.phone}` : ''].filter(Boolean).join('   '), M, y + 11);
-    y += 22;
+    value(doc, (worker.name || '').toUpperCase(), M, y + 7, true, 13);
+    value(doc, worker.speciality || '-', M + W / 2, y + 7, true, 12);
+    doc.setFontSize(9.5); doc.setTextColor(...MUTED);
+    doc.text([worker.cin ? `CIN : ${worker.cin.toUpperCase()}` : '', worker.phone ? `Tél : ${worker.phone}` : ''].filter(Boolean).join('   '), M, y + 14);
+    y += 28;
 
     // Amount box
     doc.setFillColor(...FILL);
     doc.setDrawColor(...LINE);
-    doc.roundedRect(M, y, W, 26, 2, 2, 'FD');
-    label(doc, 'Montant payé', M + 6, y + 8);
-    value(doc, money(amount), M + 6, y + 17, true, 18);
-    doc.setFont('helvetica', 'italic'); doc.setFontSize(9); doc.setTextColor(...MUTED);
+    doc.roundedRect(M, y, W, 34, 3, 3, 'FD');
+    label(doc, 'Montant payé', M + 6, y + 10);
+    value(doc, money(amount), M + 6, y + 22, true, 22);
+    doc.setFont('helvetica', 'italic'); doc.setFontSize(10); doc.setTextColor(...MUTED);
     const w = numberToFrenchWords(Math.floor(amount)).trim();
-    doc.text(doc.splitTextToSize(capitalize(/dirham/i.test(w) ? w : `${w} dirhams`), W / 2 - 6), M + W / 2, y + 11);
-    y += 36;
+    doc.text(doc.splitTextToSize(capitalize(/dirham/i.test(w) ? w : `${w} dirhams`), W / 2 - 6), M + W / 2, y + 14);
+    y += 46;
 
     const details: [string, string][] = [
         ['Mode de paiement', p.method || '-'],
@@ -312,42 +312,45 @@ export async function downloadWorkerReceipt({ worker, payment: p, totals }: Work
     ];
     details.forEach(([k, v], i) => {
         const x = M + (i % 2) * (W / 2);
-        const yy = y + Math.floor(i / 2) * 13;
+        const yy = y + Math.floor(i / 2) * 17;
         label(doc, k, x, yy);
-        value(doc, v, x, yy + 5.5);
+        value(doc, v, x, yy + 7, false, 10.5);
     });
-    y += 30;
+    y += 40;
 
     if (p.notes) {
         label(doc, 'Observation', M, y);
-        doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(...INK);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...INK);
         const lines = (doc.splitTextToSize(p.notes, W) as string[]).slice(0, 3);
-        doc.text(lines, M, y + 5.5);
-        y += lines.length * 4.5 + 10;
+        doc.text(lines, M, y + 6);
+        y += lines.length * 5.5 + 12;
     }
 
     // Situation of the worker after this payment
     doc.setDrawColor(...LINE);
     doc.line(M, y, 210 - M, y);
-    y += 8;
+    y += 10;
     const tot: [string, number][] = [['Total des travaux', totals.earned], ['Total payé à ce jour', totals.paid], ['Reste à payer', Math.max(0, totals.earned - totals.paid)]];
     tot.forEach(([k, v], i) => {
         const x = M + i * (W / 3);
         label(doc, k, x, y);
-        value(doc, money(v), x, y + 6, i === 2, 11);
+        value(doc, money(v), x, y + 8, i === 2, 12);
     });
-    y += 22;
+    y += 28;
+
+    // Push disclaimer + signatures to the bottom of the page so it fills A4
+    y = Math.max(y, 220);
 
     doc.setFont('helvetica', 'italic'); doc.setFontSize(8.5); doc.setTextColor(...MUTED);
     doc.text(`Je soussigné(e) reconnais avoir reçu de ${companyName()} la somme indiquée ci-dessus.`, M, y);
-    y += 8;
+    y += 10;
 
     label(doc, 'Signature de l\'ouvrier', M, y);
     label(doc, 'Cachet et signature de la société', M + W / 2, y);
     doc.setDrawColor(...LINE);
-    doc.rect(M, y + 3, W / 2 - 6, 26);
-    doc.rect(M + W / 2, y + 3, W / 2, 26);
-    drawStamp(doc, M + W / 2, y + 3, W / 2, 26);
+    doc.rect(M, y + 3, W / 2 - 6, 40);
+    doc.rect(M + W / 2, y + 3, W / 2, 40);
+    drawStamp(doc, M + W / 2, y + 3, W / 2, 40);
 
     footer(doc);
     doc.save(`Recu_${no}_${(worker.name || '').trim().replace(/\s+/g, '_')}.pdf`);
