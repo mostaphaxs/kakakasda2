@@ -533,13 +533,13 @@ const FactureBuilder: React.FC = () => {
                     className="bg-white shadow-2xl overflow-hidden text-sm flex flex-col"
                     style={{ width: '210mm', minHeight: '297mm', position: 'relative' }}
                 >
-                    {/* Header Image */}
-                    <div className="w-full shrink-0 flex justify-center border-b-[3px] border-gray-800 pb-2 mb-2">
-                        <img
-                            src="/Facture/Header.png"
-                            alt="Header"
-                            className="w-full max-h-[160px] object-contain block px-8"
-                        />
+                    {/* Header */}
+                    <div className="w-full shrink-0 flex items-center justify-center gap-6 border-b-[3px] border-gray-800 py-3 px-8 mb-2">
+                        <img src="/Facture/Header.png" alt="Logo" className="h-28 w-28 object-contain block flex-shrink-0" />
+                        <div className="text-center">
+                            <p className="text-xl font-black tracking-widest uppercase text-gray-900">{watchAll.supplierName}</p>
+                            {watchAll.supplierAddress && <p className="text-xs text-gray-500 mt-1">{watchAll.supplierAddress}</p>}
+                        </div>
                     </div>
 
                     {/* Contenu principal */}

@@ -2684,8 +2684,12 @@ const Workers = () => {
                         <div id="receipt-content" style={{ fontFamily: 'Arial, sans-serif', backgroundColor: 'white', display: 'flex', flexDirection: 'column', overflowY: 'auto', maxHeight: '82vh', width: '100%' }}>
 
                             {/* ── Header ── */}
-                            <div style={{ borderBottom: '3px solid #1f2937', paddingBottom: '6px', paddingTop: '6px', display: 'flex', justifyContent: 'center' }}>
-                                <img src="/Facture/Header.png" alt="En-tête" style={{ width: '100%', maxHeight: '130px', objectFit: 'contain', padding: '0 30px', display: 'block' }} />
+                            <div style={{ borderBottom: '3px solid #1f2937', padding: '12px 30px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '24px' }}>
+                                <img src="/Facture/Header.png" alt="El Ouaha" style={{ height: '110px', width: '110px', objectFit: 'contain', display: 'block', flexShrink: 0 }} />
+                                <div style={{ textAlign: 'center' }}>
+                                    <p style={{ fontSize: '22px', fontWeight: '900', letterSpacing: '3px', textTransform: 'uppercase', color: '#1f2937', margin: 0 }}>{appSettings.company.name || 'AMICAL EL OUAHA'}</p>
+                                    {appSettings.company.address && <p style={{ fontSize: '12px', color: '#4b5563', margin: '4px 0 0' }}>{appSettings.company.address}{appSettings.company.city ? ` — ${appSettings.company.city}` : ''}</p>}
+                                </div>
                             </div>
 
                             {/* ── Body (grows to fill page) ── */}
