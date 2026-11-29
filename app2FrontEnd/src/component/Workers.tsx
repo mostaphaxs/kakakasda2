@@ -1800,13 +1800,16 @@ const Workers = () => {
                                                 {selectedWorker.paid_amount.toLocaleString('fr-MA')} <span className="text-xs text-emerald-400">DH</span>
                                             </p>
                                         </div>
-                                        <div className={`col-span-2 p-5 rounded-xl border relative overflow-hidden group ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'bg-rose-50 !border-rose-100' : 'bg-blue-50 border-blue-100'}`}>
-                                            <p className={`text-xs font-semibold mb-1 ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'text-rose-400' : 'text-blue-400'}`}>
+                                        <div className={`col-span-2 p-5 rounded-xl border relative overflow-hidden group ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'bg-rose-50 !border-rose-100' : 'bg-emerald-50 border-emerald-100'}`}>
+                                            <p className={`text-xs font-semibold mb-1 ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'text-rose-400' : 'text-emerald-500'}`}>
                                                 Solde à Payer
                                             </p>
-                                            <p className={`text-2xl font-bold tabular-nums ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'text-rose-600' : 'text-blue-600'}`}>
-                                                {(selectedWorker.total_earned - selectedWorker.paid_amount).toLocaleString('fr-MA')} <span className="text-xs font-medium opacity-60">DH</span>
+                                            <p className={`text-2xl font-bold tabular-nums ${selectedWorker.total_earned - selectedWorker.paid_amount > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                                {Math.max(0, selectedWorker.total_earned - selectedWorker.paid_amount).toLocaleString('fr-MA')} <span className="text-xs font-medium opacity-60">DH</span>
                                             </p>
+                                            {selectedWorker.total_earned - selectedWorker.paid_amount <= 0 && (
+                                                <p className="text-[10px] text-emerald-500 font-medium mt-0.5">✓ Soldé</p>
+                                            )}
                                         </div>
                                     </div>
 
@@ -2172,15 +2175,20 @@ const Workers = () => {
                                     />
                                 </div>
                                 <div className="mt-2 flex justify-between items-center px-1">
-                                    <p className="text-xs text-rose-500 font-medium">Solde: {(selectedWorker.total_earned - selectedWorker.paid_amount).toLocaleString('fr-MA')} DH</p>
+                                    <p className="text-xs text-slate-400 font-medium">Solde dû: {Math.max(0, selectedWorker.total_earned - selectedWorker.paid_amount).toLocaleString('fr-MA')} DH</p>
                                     <button
                                         type="button"
-                                        onClick={() => setPaymentForm({ ...paymentForm, amount: formatNumber(String(selectedWorker.total_earned - selectedWorker.paid_amount)) })}
+                                        onClick={() => setPaymentForm({ ...paymentForm, amount: formatNumber(String(Math.max(0, selectedWorker.total_earned - selectedWorker.paid_amount))) })}
                                         className="text-xs font-semibold text-blue-600 hover:underline"
                                     >
                                         Payer le reste
                                     </button>
                                 </div>
+                                {parseNumber(paymentForm.amount) > (selectedWorker.total_earned - selectedWorker.paid_amount) + 0.01 && (
+                                    <p className="mt-1.5 text-xs text-rose-600 font-semibold flex items-center gap-1">
+                                        ⚠️ Montant dépasse le solde dû — paiement bloqué
+                                    </p>
+                                )}
                             </div>
 
                             <div className="grid grid-cols-2 gap-4">
